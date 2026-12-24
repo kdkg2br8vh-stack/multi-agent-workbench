@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Workbench local backups & runtime memory
+workbench.html.bak-*
+.wb-memory/
+*.log
