@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>多 Agent 协作工作台 · 帝国战术终端</title>
+<link rel="stylesheet" href="/workbench/assets/css/tokens.css">
+<link rel="stylesheet" href="/workbench/assets/css/layout.css">
+<link rel="stylesheet" href="/workbench/assets/css/views.css">
+<link rel="stylesheet" href="/workbench/assets/css/modals.css">
+</head>
+</head>
+<body>
+
+<div class="v4-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="5.2"/>
+          <circle cx="12" cy="12" r="1.8" fill="currentColor"/>
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">
+          多 Agent 协作工作台
+          <span class="svc-tag" id="svcTag"><span class="dot"></span>连接中…</span>
+        </div>
+        <div class="brand-sub">NEURAL SYNAPSE · PORT 8096 · V4</div>
+      </div>
+    </div>
+
+    <button class="cmd-trigger" id="openCmdBtn" title="全局命令面板（Ctrl+K）">
+      <span>搜索 / 视图 / 动作…</span>
+      <span class="kbd">Ctrl K</span>
+    </button>
+
+    <div class="proj-capsule" title="工作区项目隔离切换">
+      <select id="projectSel" onchange="switchProject(this.value)"></select>
+      <button class="btn small" id="manageProjectsBtn" onclick="openProjectModal()" title="管理项目工作区（根目录 / 环境变量 / 独立暂停）">项目</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="coord-capsule">
+      <span>指挥官</span>
+      <select id="coordSel" title="切换最高指挥官档案"></select>
+      <span class="coord-badge" id="coordHealth"><span class="dot"></span>加载中</span>
+      <button class="btn primary coord-launch" id="coordLaunchBtn" onclick="launchAgent('antigravity-cdp')" title="以桥模式（--remote-debugging-port=9224）启动反重力桌面端">⚡ 9224桥启</button>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn sched-btn" id="schedPauseBtn" onclick="toggleSchedulerPause()" title="急停：暂停 queued 任务派发（在途任务仍照常轮询与验收）">⏸ 暂停派发</button>
+      <button class="btn icon-btn" id="refreshBtn" title="手动刷新任务板与探活">↻</button>
+      <button class="btn icon-btn" id="themeBtn" title="切换 曜石青铜 / 羊皮卷轴 主题">📜</button>
+      <button class="btn primary" id="newTaskBtn">+ 新建任务</button>
+    </div>
+  </header>
+
+  <div class="body-grid">
+    <!-- 左侧 5 视图导航 -->
+    <nav class="rail" id="railNav">
+      <button class="nav-btn active" data-view="dag" onclick="switchView('dag')" title="作战总览 · 神经突触 DAG">
+        <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.3 10.8 9.8 7.5M7.3 13.2 9.8 16.5M14.2 7.5 16.7 10.8M14.2 16.5 16.7 13.2"/></svg>
+        <span>作战图</span>
+      </button>
+      <button class="nav-btn" data-view="commander" onclick="switchView('commander')" title="指挥官台 · 方案预检与战报">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v11H7l-3 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>
+        <span>指挥官</span>
+      </button>
+      <button class="nav-btn" data-view="fleet" onclick="switchView('fleet')" title="异构编队 · 3~8 Agent 矩阵">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>编队</span>
+      </button>
+      <button class="nav-btn" data-view="locks" onclick="switchView('locks')" title="路径锁矩阵与时间线审计">
+        <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span>锁审计</span>
+        <span class="nav-badge" id="lockBadgeCount" style="display:none">0</span>
+      </button>
+      <button class="nav-btn" data-view="policies" onclick="switchView('policies')" title="全局策略与工作流模板">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        <span>策略库</span>
+      </button>
+      <button class="nav-btn" data-view="memory" onclick="switchView('memory')" title="项目共享 LLM Wiki 记忆库（.wb-memory/）">
+        <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16"/><path d="M9 8h7M9 12h7M9 16h4"/></svg>
+        <span>记忆库</span>
+      </button>
+    </nav>
+
+    <main class="stage">
+      <!-- 视图 1：作战总览 · 神经突触 DAG -->
+      <section class="view active" id="view-dag">
+        <div class="dag-header">
+          <div class="dag-kpis" id="dagKpis"></div>
+          <div class="dag-controls">
+            <select class="dock-select" id="dagScope" title="作战图任务范围筛选" onchange="setDagScope(this.value)" style="height:28px;padding:3px 8px;font-size:11.5px;max-width:210px"></select>
+            <div class="legend">
+              <span class="leg-item"><span class="leg-dot" style="background:var(--green)"></span>已验收</span>
+              <span class="leg-item"><span class="leg-dot" style="background:var(--blue)"></span>执行中</span>
+              <span class="leg-item"><span class="leg-dot" style="background:var(--amber)"></span>等锁/待验收</span>
+              <span class="leg-item"><span class="leg-dot" style="background:var(--red)"></span>异常待干预</span>
+            </div>
+            <div class="zoom-pill" title="画布缩放与全向拖拽复位">
+              <button id="zoomOutBtn" title="缩小">−</button>
+              <span class="zoom-val" id="zoomVal">100%</span>
+              <button id="zoomInBtn" title="放大">＋</button>
+              <button id="zoomResetBtn" title="复位居中">复位</button>
+              <button id="relayoutBtn" title="自动分层重排">重排</button>
+            </div>
+            <button class="btn small" id="toggleLockArcsBtn">隐藏锁冲突弧</button>
+            <button class="btn small" id="toggleTaskPanelBtn">☰ 任务清单</button>
+          </div>
+        </div>
+
+        <div class="dag-canvas-wrap" id="dagCanvasWrap" title="按住空白处全向拖拽平移，滚轮缩放，双击复位">
+          <svg id="dagSvg">
+            <defs>
+              <filter id="glowCyan" filterUnits="userSpaceOnUse" x="-400" y="-400" width="6000" height="4000">
+                <feGaussianBlur stdDeviation="3.5" result="blur"/>
+                <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+              <filter id="glowRed" filterUnits="userSpaceOnUse" x="-400" y="-400" width="6000" height="4000">
+                <feGaussianBlur stdDeviation="3" result="blur"/>
+                <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+            </defs>
+            <g id="dagViewport">
+              <g id="dagEdges"></g>
+              <g id="dagLockArcs"></g>
+              <g id="dagNodes"></g>
+            </g>
+          </svg>
+
+          <!-- 任务板浮层（保留既有任务筛选/搜索/列表功能） -->
+          <div class="task-panel" id="taskPanel">
+            <div class="panel">
+              <div class="panel-hd">
+                <span class="hd-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>
+                </span>
+                任务板
+                <span class="count" id="taskCount"></span>
+              </div>
+              <div class="kpi-strip" id="kpiStrip">
+                <div class="kpi-chip k-blue" data-jump="running">进行 <b id="kRunning">0</b></div>
+                <div class="kpi-chip k-amber" data-jump="needs_review">验收 <b id="kReview">0</b></div>
+                <div class="kpi-chip k-red" data-jump="failed">失败 <b id="kFailed">0</b></div>
+                <div class="kpi-chip k-green" data-jump="done">完结 <b id="kDone">0</b></div>
+              </div>
+              <div class="search-wrap">
+                <input class="search-input" id="taskSearch" placeholder="搜索任务 ID / 标题 / 执行者（Ctrl+K 命令面板）">
+              </div>
+              <div class="tabs" id="tabs">
+                <div class="tab on" data-f="all">全部</div>
+                <div class="tab" data-f="running">进行</div>
+                <div class="tab" data-f="needs_review">验收</div>
+                <div class="tab" data-f="pending">阻塞</div>
+                <div class="tab" data-f="failed">失败 <span class="badge" id="failBadge" style="display:none">0</span></div>
+                <div class="tab" data-f="done">完结</div>
+              </div>
+              <div class="panel-bd" id="taskList"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 底部快发舱 -->
+        <div class="quick-dock">
+          <select class="dock-select" id="dockMode">
+            <option value="chat">普通对话（直问指挥官）</option>
+            <option value="plan" selected>生成多步方案（经预检）</option>
+            <option value="single">直建单任务（立即入队）</option>
+          </select>
+          <select class="dock-select" id="dockRoute" title="直建单任务时的执行者/能力池路由"></select>
+          <select class="dock-select" id="dockContract" title="单任务模式挂载契约模板（可选）"></select>
+          <input class="dock-input" id="dockInput" placeholder="输入目标直接下达（例如：为工作台接入结构化接力信封并补齐回归测试）…" />
+          <button class="btn primary" id="dockSendBtn">下达指令</button>
+        </div>
+      </section>
+
+      <!-- 视图 2：指挥官控制台 · 对话 + Pre-Flight 预检 -->
+      <section class="view" id="view-commander">
+        <div class="split-view">
+          <div class="panel">
+            <div class="panel-hd">
+              <span class="hd-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              最高指挥官控制台
+              <span class="count">草案须经操作员确认才会入队派发</span>
+              <button class="btn ghost small" id="clearChatBtn" style="margin-left:4px" title="清空本页本地对话、方案草案与结项战报卡（不删后端记录）">清屏</button>
+            </div>
+            <div class="msgs" id="msgs"></div>
+            <div class="composer-dock">
+              <div class="composer-top">
+                <div class="mode-switch" id="modeSwitch">
+                  <div class="m on" data-mode="chat">💬 普通对话</div>
+                  <div class="m" data-mode="plan">📋 生成方案</div>
+                </div>
+                <span class="kbd-hint">Ctrl+Enter 发送 · Ctrl+K 命令面板 · Esc 关闭</span>
+              </div>
+              <div class="composer">
+                <textarea id="goalInput" placeholder="直接和最高指挥官对话（不走确认闸、不建卡入队）…"></textarea>
+                <button class="btn primary" id="sendBtn">发送对话</button>
+              </div>
+              <div class="hint" id="composerHint">普通对话只回文本，绝不建卡入队；切到「生成方案」才出草案，且须操作员在确认闸勾选后才会派发。</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <span class="hd-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="M22 4 12 14.01l-3-3"/></svg>
+              </span>
+              方案 Pre-Flight 预检器
+              <span class="count" id="pfBadge">等待草案</span>
+            </div>
+            <div class="panel-bd" id="preflightBody"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3：异构编队 -->
+      <section class="view" id="view-fleet">
+        <div class="page-pad">
+          <div class="view-head">
+            <div>
+              <h2 class="view-title">异构 Agent 编队与能力池（<span id="fleetCount">0</span> 单元已注册）</h2>
+              <div class="view-sub">支持 CDP 桌面桥、MCP stdio/HTTP、CLI 命令与内置桥混合调度；调度器按能力标签 @cap 动态路由空闲在线单元。</div>
+            </div>
+            <div class="view-acts">
+              <button class="btn" id="launchAllBtn" onclick="launchAllOffline()" title="以桥模式一键启动所有已配置且离线的执行者">⚡ 桥启离线</button>
+              <button class="btn" onclick="probeBridges()" title="重新探活全部 Agent 桥">🔍 并行探活全部</button>
+              <button class="btn primary" id="addAgentBtn" title="接入 CDP / MCP / CLI 模式的新 Agent">＋ 接入新 Agent</button>
+            </div>
+          </div>
+          <div class="fleet-grid" id="lanes"></div>
+          <div class="panel" id="capPoolPanel" style="flex:none">
+            <div class="panel-hd">
+              <span class="hd-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+              </span>
+              能力池路由命中预览
+              <span class="count" id="capPoolSummary"></span>
+            </div>
+            <div class="panel-bd" id="capPoolTable"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 4：路径锁矩阵与泳道时间线 -->
+      <section class="view" id="view-locks">
+        <div class="page-pad">
+          <div class="panel" style="flex:none">
+            <div class="panel-hd">
+              <span class="hd-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              </span>
+              活跃路径写锁冲突矩阵
+              <span class="count" id="lockMatrixSummary"></span>
+            </div>
+            <div class="panel-bd" id="lockMatrix"></div>
+          </div>
+          <div class="panel" style="flex:1;min-height:260px">
+            <div class="panel-hd">
+              <span class="hd-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18M3 6h12M3 18h15"/></svg>
+              </span>
+              多 Agent 泳道执行时间线
+              <span class="count" id="ganttSummary"></span>
+              <div class="gantt-win-tabs" id="ganttWinTabs">
+                <button class="gantt-win-btn" data-win="2h" onclick="setLockWindow('2h')">最近 2h</button>
+                <button class="gantt-win-btn" data-win="today" onclick="setLockWindow('today')">今日</button>
+                <button class="gantt-win-btn" data-win="latest" onclick="setLockWindow('latest')">最近批次</button>
+              </div>
+            </div>
+            <div class="panel-bd" id="ganttContainer"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 5：策略与模板 -->
+      <section class="view" id="view-policies">
+        <div class="page-pad">
+          <div class="policy-grid">
+            <div class="panel">
+              <div class="panel-hd">
+                <span class="hd-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+                </span>
+                验收、接力与推送策略
+              </div>
+              <div class="panel-bd policy-sec-box">
+                <div>
+                  <div class="pf-label"><span>验收模式</span><span class="rm-retry" id="rmRetry">重试上限 2</span></div>
+                  <div class="rm-tabs" id="rmTabs">
+                    <button class="rm-tab" data-mode="manual" onclick="setReviewMode('manual')">人工验收</button>
+                    <button class="rm-tab" data-mode="rule" onclick="setReviewMode('rule')">规则自动</button>
+                    <button class="rm-tab" data-mode="coordinator" onclick="setReviewMode('coordinator')">指挥官全自动</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="pf-label"><span>结项外推（默认仅工作台展示）</span><button class="btn small ghost" id="spTestBtn" onclick="testSummaryPush()" title="立刻推送最新战报（无战报时发一条测试播报）">测试推送</button></div>
+                  <div class="rm-tabs" id="spTabs">
+                    <button class="rm-tab" data-mode="off" onclick="setSummaryPush('off')">关闭</button>
+                    <button class="rm-tab" data-mode="coordinator" onclick="setSummaryPush('coordinator')">指挥官</button>
+                    <button class="rm-tab" data-mode="agent-1" onclick="setSummaryPush('agent-1')">Agent-1</button>
+                    <button class="rm-tab" data-mode="both" onclick="setSummaryPush('both')">双端</button>
+                  </div>
+                </div>
+                <div>
+                  <div class="pf-label"><span>全局最大并发数（CLI/多 Agent 并发闸门）</span><span class="rm-retry" id="mcLabel">上限 4</span></div>
+                  <div class="rm-tabs" id="mcTabs">
+                    <button class="rm-tab" data-mc="1" onclick="setMaxConcurrent(1)">1</button>
+                    <button class="rm-tab" data-mc="2" onclick="setMaxConcurrent(2)">2</button>
+                    <button class="rm-tab" data-mc="4" onclick="setMaxConcurrent(4)">4</button>
+                    <button class="rm-tab" data-mc="8" onclick="setMaxConcurrent(8)">8</button>
+                    <button class="rm-tab" data-mc="0" onclick="setMaxConcurrent(0)">不限</button>
+                  </div>
+                </div>
+                <div class="section-box">
+                  <div class="sec-t"><span>上游结构化接力信封（零截断）</span><span class="pill green">已启用</span></div>
+                  <div class="policy-desc">
+                    头尾保留：前 <code>220</code> 字 + 尾 <code>220</code> 字（总长 ≤440 不重复）<br>
+                    永不截断标识正则：<code>[A-Z][A-Z0-9_-]{4,}</code>（暗号 / 订单 / 任务 ID）<br>
+                    强制透传：<code>evidence[]</code> 产物路径与最后一条验收结论
+                  </div>
+                </div>
+                <div class="section-box">
+                  <div class="sec-t"><span>调度与能力池路由</span><span class="pill blue">v4 P0</span></div>
+                  <div class="policy-desc">
+                    指派 <code>@capability</code> 时按 在线 &gt; 空闲 &gt; 无路径锁冲突 &gt; 低 RTT 自动选执行者并落盘实际 assignee；派发前 Pre-Flight 预检拦截离线指派、依赖环与路径锁串行化。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-hd">
+                <span class="hd-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                </span>
+                可复用工作流模板库
+              </div>
+              <div class="panel-bd" id="templateList"></div>
+            </div>
+
+            <div class="panel" id="contractPanel" style="grid-column:1/-1">
+              <div class="panel-hd">
+                <span class="hd-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                </span>
+                契约规则集（Requires / Ensures）
+                <span class="count" id="contractCount"></span>
+                <div class="ctr-toolbar" style="margin-left:auto">
+                  <button class="btn small primary" id="newContractBtn" onclick="openContractModal()">＋ 新建契约模板</button>
+                </div>
+              </div>
+              <div class="panel-bd" id="contractList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 6：项目共享 LLM Wiki 记忆库 (.wb-memory/) -->
+      <section class="view" id="view-memory">
+        <div class="mem-toolbar">
+          <span class="pill blue" id="memProjBadge">default</span>
+          <span class="mem-path" id="memDirPath" title="">.wb-memory/</span>
+          <input class="mem-search" id="memSearchInput" placeholder="检索词条标题/标签/正文…" oninput="searchProjectMemory(this.value)">
+          <div style="flex:1"></div>
+          <button class="btn small primary" onclick="newMemoryPage()">＋ 新建词条</button>
+          <button class="btn small" onclick="runMemoryLint()">🔍 Lint 检查</button>
+          <button class="btn small" id="memCompileBtn" onclick="compileProjectMemory()">✨ 指挥官整理 Wiki</button>
+          <button class="btn small" onclick="loadProjectMemory()">↻ 刷新</button>
+        </div>
+        <div class="split-view" style="grid-template-columns:360px 1fr">
+          <div class="panel">
+            <div class="panel-hd">
+              词条目录（置顶红线优先）
+              <span class="count" id="memPageCount">0</span>
+            </div>
+            <div class="panel-bd">
+              <div id="memPageList"></div>
+              <details style="margin-top:12px" open>
+                <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--gold);margin-bottom:6px">演进日志（log.md）</summary>
+                <div id="memLogList"></div>
+              </details>
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-hd">
+              <span id="memDetailHeading">词条详情与编辑</span>
+              <div style="margin-left:auto;display:flex;gap:6px">
+                <button class="btn small" id="memToggleEditBtn" onclick="toggleMemoryEdit()">切换编辑</button>
+                <button class="btn small primary" id="memSaveBtn" onclick="saveMemoryPage()" style="display:none">保存词条</button>
+                <button class="btn small danger" id="memDeleteBtn" onclick="deleteMemoryPage()" style="display:none">删除</button>
+              </div>
+            </div>
+            <div class="panel-bd">
+              <div id="memLintBox" style="display:none"></div>
+              <div id="memPreviewBox" class="mem-preview"><div class="empty">点击左侧词条查看，或点击「＋ 新建词条」创建项目红线/知识页。</div></div>
+              <div id="memEditorForm" style="display:none">
+                <div class="field-row">
+                  <div class="field"><label>Slug（小写字母/数字/_-）</label><input id="mSlug" placeholder="例如 redlines-core"></div>
+                  <div class="field"><label>标题</label><input id="mTitle" placeholder="例如 项目核心红线与约束"></div>
+                </div>
+                <div class="field-row">
+                  <div class="field"><label>分类 category</label><input id="mCategory" placeholder="redline / module / architecture / general"></div>
+                  <div class="field"><label>标签 tags（逗号分隔）</label><input id="mTags" placeholder="redline, backend, security"></div>
+                </div>
+                <div class="field-row">
+                  <div class="field"><label>摘要 summary（≤80字，进入派发目录）</label><input id="mSummary" placeholder="一句核心摘要"></div>
+                  <div class="field"><label>关联词条 links（slug，逗号分隔）</label><input id="mLinks" placeholder="mod-wb-core, mod-wb-server"></div>
+                </div>
+                <div class="field" style="display:flex;align-items:center;gap:8px">
+                  <input type="checkbox" id="mPinned" style="width:auto">
+                  <label for="mPinned" style="margin:0;cursor:pointer">置顶红线（派发目录 index.md 始终优先排在最前）</label>
+                </div>
+                <div class="field"><label>Markdown 正文</label><textarea id="mContent" rows="14" spellcheck="false" placeholder="记录项目约定、架构要点、踩坑根因或接口契约…"></textarea></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- 任务详情 & 验收抽屉 -->
+<div class="drawer-mask" id="drawerMask"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-hd">
+    <div style="flex:1;min-width:0">
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap" id="dMetaTop"></div>
+      <h3 id="dTitle"></h3>
+    </div>
+    <button class="btn ghost small" id="closeDrawer" style="font-size:15px">✕</button>
+  </div>
+  <div class="drawer-bd" id="drawerBody"></div>
+  <div class="drawer-ft" id="drawerFoot"></div>
+</div>
+
+<!-- 新建任务弹窗 -->
+<div class="modal-bg" id="modalBg">
+  <div class="modal">
+    <h3>新建任务卡（手动建卡入队）</h3>
+    <div class="field"><label>任务标题</label><input id="fTitle" placeholder="例如：导出 12 月任务台账汇总"></div>
+    <div class="field"><label>任务说明（给执行 agent）</label><textarea id="fBrief" placeholder="背景、范围边界、预期产物路径…"></textarea></div>
+    <div class="field"><label>验收标准（每行一条，至少一条）</label><textarea id="fAcc" placeholder="产物文件落盘且非空&#10;验证命令输出 PASS"></textarea></div>
+    <div class="field-row">
+      <div class="field"><label>执行 agent（支持 @capability 能力池）</label>
+        <select id="fAgent">
+          <option value="">待分配</option>
+        </select>
+      </div>
+      <div class="field"><label>前置依赖 ID（可选，逗号分隔）</label><input id="fDeps" placeholder="例如：T-20261221-001"></div>
+    </div>
+    <div class="field"><label>写入路径锁 locks（可选，逗号或换行分隔）</label><textarea id="fLocks" rows="2" placeholder="/path/to/workspace/产物区/report.xlsx&#10;d:/woek/系统数据区/台账/"></textarea></div>
+    <div class="field"><label>挂载契约模板（可选，提交为 contracts.preset_id）</label>
+      <select id="fContract"><option value="">不挂载契约</option></select>
+    </div>
+    <div class="ops">
+      <button class="btn" id="cancelTask">取消</button>
+      <button class="btn primary" id="saveTask">保存入队</button>
+    </div>
+  </div>
+</div>
+
+<!-- 契约模板新建 / 编辑弹窗 -->
+<div class="modal-bg" id="contractModalBg">
+  <div class="modal wide">
+    <h3 id="contractModalTitle">新建契约模板</h3>
+    <div class="field"><label>契约 ID（小写字母/数字/_/-，创建后不可改）</label><input id="cId" placeholder="例如：my_backend_safe"></div>
+    <div class="field-row">
+      <div class="field"><label>名称</label><input id="cName" placeholder="例如：我的后端安全契约"></div>
+      <div class="field"><label>说明（可选）</label><input id="cDesc" placeholder="用途简述"></div>
+    </div>
+    <div class="field"><label>执行 Agent 行为规程（skill_prompt · Spec-First，留空则派发时回退默认规程）</label><textarea id="cSkillPrompt" rows="5" placeholder="先读清本轮机械核验清单再动手；严格分离实现修改 / 契约断言核验 / 最小复现自测；严禁篡改或绕过断言凑通过…"></textarea></div>
+    <div class="field"><label>Requires · 派发前门禁断言（JSON 数组，任一失败拦截派发）</label><textarea id="cRequires" rows="4" spellcheck="false" placeholder='[{"type":"file_exists","path":"/path/to/workspace/..."}]'></textarea></div>
+    <div class="field"><label>Ensures · 交卷后硬核验断言（JSON 数组，任一失败自动打回）</label><textarea id="cEnsures" rows="5" spellcheck="false" placeholder='[{"type":"file_sha256_fixed","path":"/path/to/workspace/...","sha256":"64位hex"}]'></textarea></div>
+    <div class="ctr-muted">断言白名单：file_exists / file_sha256_fixed / http_assert（仅 127.0.0.1 或 localhost）/ py_compile / html_inline_js_check / receipt_regex；支持动态占位符 {project_root}、{locked_py_files}、{locked_html_files}</div>
+    <div class="ops">
+      <button class="btn" id="cCancelBtn" onclick="closeContractModal()">取消</button>
+      <button class="btn primary" id="cSaveBtn" onclick="saveContract()">保存契约</button>
+    </div>
+  </div>
+</div>
+
+<!-- 接入 / 编辑 Agent 弹窗（CDP / MCP / CLI 多模，T-20261222-008 / T-20261223-012） -->
+<div class="modal-bg" id="agentModalBg">
+  <div class="modal wide">
+    <h3 id="agentModalTitle">接入 Agent</h3>
+    <div class="tabs" id="agentModeTabs">
+      <div class="tab on" data-amode="cdp" onclick="setAgentMode('cdp')">CDP 模式</div>
+      <div class="tab" data-amode="mcp" onclick="setAgentMode('mcp')">MCP 模式</div>
+      <div class="tab" data-amode="cli" onclick="setAgentMode('cli')">CLI 模式</div>
+      <div class="tab" data-amode="builtin" id="agentBuiltinTab" style="display:none" onclick="setAgentMode('builtin')">内置桥（保持内置）</div>
+    </div>
+    <div class="field-row">
+      <div class="field"><label>Agent ID（小写字母/数字/_-，2–24 位，创建后不可改）</label><input id="agId" placeholder="例如 my-cdp-agent"></div>
+      <div class="field"><label>显示名称</label><input id="agName" placeholder="例如 我的浏览器代理"></div>
+    </div>
+    <div class="field">
+      <label>能力标签 capabilities（逗号或空格分隔，用于 @capability 能力池动态路由，如 code, review, frontend, ops）</label>
+      <input id="agCaps" placeholder="例如 code, backend, review（留空表示不加入能力池）">
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">
+        <button type="button" class="btn small" onclick="toggleAgCapChip('code')">+ @code</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('frontend')">+ @frontend</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('backend')">+ @backend</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('review')">+ @review</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('test')">+ @test</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('ops')">+ @ops</button>
+        <button type="button" class="btn small" onclick="toggleAgCapChip('docs')">+ @docs</button>
+      </div>
+    </div>
+
+    <!-- CDP 模式 -->
+    <div id="agCdpBox">
+      <div class="field-row">
+        <div class="field"><label>CDP 端口 / URL</label><input id="agCdpUrl" placeholder="http://127.0.0.1:9223"></div>
+        <div class="field"><label>窗口匹配（title/url 子串，逗号分隔）</label><input id="agCdpInclude" placeholder="WorkBuddy, renderer/index"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>目标会话标题（可选，子串）</label><input id="agCdpTargetTitle" placeholder="留空则取首个匹配窗口"></div>
+        <div class="field"><label>启动命令（可选，仅记录展示）</label><input id="agCdpLaunchCmd" placeholder="例如 node 启动脚本"></div>
+      </div>
+      <div class="field"><label>选择器 Profile（JSON；可点下方按钮自动探测回填候选选择器）</label>
+        <textarea id="agCdpProfile" rows="7" placeholder='{"target_include":["WorkBuddy"],"editor":["[contenteditable=true]"],"send_btn":[],"stop_btn":[],"busy":[],"user_msg":[],"agent_msg":[]}'></textarea>
+      </div>
+      <div class="ag-ops">
+        <button class="btn small" id="agProbeCdpBtn" onclick="probeAgentCdp()">🔍 自动探测页面元素</button>
+        <span id="agProbeCdpMsg" class="ag-tip"></span>
+      </div>
+    </div>
+
+    <!-- MCP 模式 -->
+    <div id="agMcpBox" style="display:none">
+      <div class="field-row">
+        <div class="field"><label>传输方式</label>
+          <select id="agMcpTransport" onchange="syncMcpTransport()">
+            <option value="stdio">stdio（本地子进程）</option>
+            <option value="http">http（Streamable HTTP）</option>
+          </select>
+        </div>
+        <div class="field"><label>执行工具名（tool_name）</label><input id="agMcpTool" placeholder="例如 echo / chat / run"></div>
+      </div>
+      <div id="agMcpStdioBox">
+        <div class="field"><label>命令（command）</label><input id="agMcpCommand" placeholder="例如 python / node / npx"></div>
+        <div class="field"><label>参数（args，每行一个）</label><textarea id="agMcpArgs" rows="2" placeholder="server.py&#10;--stdio"></textarea></div>
+      </div>
+      <div id="agMcpHttpBox" style="display:none">
+        <div class="field"><label>URL</label><input id="agMcpUrl" placeholder="http://127.0.0.1:xxxx/mcp"></div>
+        <div class="field"><label>Headers（JSON，可选）</label><textarea id="agMcpHeaders" rows="2" placeholder='{"Authorization":"Bearer ..."}'></textarea></div>
+      </div>
+      <div class="field"><label>入参字段名（prompt_arg，默认 prompt）</label><input id="agMcpPromptArg" placeholder="prompt"></div>
+      <div class="ag-ops">
+        <button class="btn small" id="agProbeMcpBtn" onclick="probeAgentMcp()">🔍 探测 MCP 工具</button>
+        <span id="agProbeMcpMsg" class="ag-tip"></span>
+      </div>
+      <div id="agMcpTools" class="probe-tools"></div>
+    </div>
+
+    <!-- CLI 模式（T-20261223-012） -->
+    <div id="agCliBox" style="display:none">
+      <div class="cli-preset-row">
+        <span class="ag-tip" style="margin:0">快速预设：</span>
+        <select id="agCliPreset" style="max-width:260px">
+          <option value="custom">自定义 CLI</option>
+        </select>
+        <button class="btn small" id="agCliPresetBtn" onclick="applyCliPreset()">一键填入预设</button>
+        <button class="btn small" id="agCliPresetReloadBtn" onclick="loadCliPresets(true)" title="重新探测本机 CLI 环境">↻ 重探</button>
+        <span id="agCliPresetHint" class="ag-tip"></span>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>可执行命令 command（必填，路径或命令名）</label><input id="agCliCommand" placeholder="例如 claude / codex / gemini / python"></div>
+        <div class="field"><label>传参方式 prompt_mode</label>
+          <select id="agCliPromptMode">
+            <option value="stdin">stdin（标准输入传入任务书）</option>
+            <option value="arg">arg（替换 args 中 {prompt}）</option>
+            <option value="file">file（落盘并替换 {brief_file}）</option>
+          </select>
+        </div>
+      </div>
+      <div class="field"><label>参数列表 args（每行一个，支持 {prompt} / {brief_file} / {task_id} 占位符）</label>
+        <textarea id="agCliArgs" rows="3" spellcheck="false" placeholder="-p&#10;{prompt}"></textarea>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>工作目录 cwd（可选）</label><input id="agCliCwd" placeholder="例如 /path/to/workspace"></div>
+        <div class="field"><label>超时 timeout_s（秒，默认 300）</label><input id="agCliTimeout" type="number" min="1" step="1" placeholder="300"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>版本探测参数 version_args（空格分隔或 JSON 数组，默认 --version）</label><input id="agCliVersionArgs" placeholder="--version"></div>
+        <div class="field"><label>环境变量 env（JSON 对象，可选）</label><input id="agCliEnv" placeholder='{"KEY":"value"}'></div>
+      </div>
+      <div class="ag-ops">
+        <button class="btn small" id="agProbeCliBtn" onclick="probeAgentCli()">🔍 探测 CLI 可用性与版本</button>
+        <span id="agProbeCliMsg" class="ag-tip"></span>
+      </div>
+      <div id="agCliProbeResult" class="probe-tools"></div>
+    </div>
+
+    <div id="agBuiltinBox" style="display:none">
+      <div class="ag-tip" style="margin-bottom:11px">内置桥泳道保留原有桥接实现；仅修改显示名称不会改变运行方式。如需改为 CDP / MCP / CLI 驱动，请切到对应 Tab。</div>
+    </div>
+
+    <div class="ops">
+      <button class="btn" onclick="closeAgentModal()">取消</button>
+      <button class="btn primary" id="agSaveBtn" onclick="saveAgent()">保存接入</button>
+    </div>
+  </div>
+</div>
+
+<!-- 项目工作区管理弹窗 -->
+<div class="modal-bg" id="projectModalBg">
+  <div class="modal" style="max-width:680px">
+    <h3 id="projModalTitle">工作区项目管理（多项目隔离）</h3>
+    <div id="projList" style="max-height:220px;overflow:auto;margin-bottom:12px"></div>
+    <div style="border-top:1px solid var(--line);padding-top:10px">
+      <div style="font-size:12px;font-weight:700;margin-bottom:8px;color:var(--gold)" id="projFormHeading">新建项目工作区</div>
+      <div class="field-row">
+        <div class="field"><label>项目 ID（小写字母/数字/_-，创建后不可改）</label><input id="pjId" placeholder="例如 my-webapp"></div>
+        <div class="field"><label>显示名称</label><input id="pjName" placeholder="例如 个人博客重构"></div>
+      </div>
+      <div class="field"><label>工作区根目录 root_dir（CLI 自动绑定 cwd，相对路径锁按此归一）</label><input id="pjRootDir" placeholder="例如 D:/projects/my-webapp"></div>
+      <div class="field-row">
+        <div class="field"><label>默认契约模板（可选）</label><select id="pjDefaultContract"></select></div>
+        <div class="field"><label>项目环境变量 env（JSON 对象，可选）</label><input id="pjEnv" placeholder='{"NODE_ENV":"development"}'></div>
+      </div>
+      <div class="field"><label>项目说明（可选）</label><input id="pjDesc" placeholder="简述项目用途或注意事项"></div>
+    </div>
+    <div class="ops">
+      <button class="btn" onclick="resetProjectForm()">重置新建</button>
+      <button class="btn" onclick="closeProjectModal()">关闭</button>
+      <button class="btn primary" id="pjSaveBtn" onclick="saveProject()">保存项目</button>
+    </div>
+  </div>
+</div>
+
+<!-- Ctrl+K 命令面板 -->
+<div class="cmd-mask" id="cmdModal">
+  <div class="cmd-box">
+    <input class="cmd-input" id="cmdInput" placeholder="输入命令、任务 ID 或视图名（↑↓ 选择 · Enter 执行 · Esc 关闭）…" />
+    <div class="cmd-list" id="cmdList"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script defer src="/workbench/assets/js/state.js"></script>
+<script defer src="/workbench/assets/js/topbar.js"></script>
+<script defer src="/workbench/assets/js/tasks.js"></script>
+<script defer src="/workbench/assets/js/commander.js"></script>
+<script defer src="/workbench/assets/js/fleet.js"></script>
+<script defer src="/workbench/assets/js/drawer.js"></script>
+<script defer src="/workbench/assets/js/bindings.js"></script>
+<script defer src="/workbench/assets/js/dag.js"></script>
+<script defer src="/workbench/assets/js/preflight.js"></script>
+<script defer src="/workbench/assets/js/locks.js"></script>
+<script defer src="/workbench/assets/js/policies.js"></script>
+<script defer src="/workbench/assets/js/palette.js"></script>
+<script defer src="/workbench/assets/js/sse.js"></script>
+<script defer src="/workbench/assets/js/projects.js"></script>
+<script defer src="/workbench/assets/js/memory.js"></script>
+<script defer src="/workbench/assets/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multi-agent-workbench"
+version = "0.4.0"
+description = "Local-first Multi-Agent Collaboration Workbench with DAG scheduling, deterministic contracts, project isolation, and shared LLM Wiki memory."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+workbench-server = "workbench.server.http_server:main"
+workbench-gateway = "workbench.server.gateway:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["workbench*"]

@@ -1,4 +1,4 @@
-// wb_nizi_cdp.mjs —— 多agent协作工作台 · 逆子（WorkBuddy CDP 9223）只读探活/游标/轮询助手
+// workbuddy_cdp.mjs —— 多agent协作工作台 · Agent-1 (WorkBuddy)（WorkBuddy CDP 9223）只读探活/游标/轮询助手
 //
 // 用途（阶段 D · NiziAdapter 使用）：
 //   probe   只读探活：主对话框编辑框/发送键/生成态 + 会话 root + 最大 data-index
@@ -12,7 +12,7 @@
 //   - 目标定位时过滤 windowKind/windowAppId=office 预览页（以及其它非 main 独立窗口），精准命中主对话框。
 //
 // 用法：
-//   node wb_nizi_cdp.mjs probe|state|poll|select --cdp http://127.0.0.1:9223 [--cursor C] [--marker M] [--anchor A] [--title T] [--root R]
+//   node workbuddy_cdp.mjs probe|state|poll|select --cdp http://127.0.0.1:9223 [--cursor C] [--marker M] [--anchor A] [--title T] [--root R]
 // 输出：stdout 单行 JSON {ok, ...}
 import { createHash } from "node:crypto";
 

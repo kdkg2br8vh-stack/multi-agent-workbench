@@ -20,14 +20,14 @@
   "deps": [
     "Python 3.13 标准库（http.server / sqlite3 / urllib / subprocess / http.client）",
     "DSH 会话转录读取：能力区\\AI对话归档\\.venv\\Scripts\\python.exe（Python 3.12 + zstandard）",
-    "吾儿 DSH woek-dispatch 127.0.0.1:19391（DSH 未运行则 wuer 桥报红，不派发）",
+    "Agent-3 DSH woek-dispatch 127.0.0.1:19391（DSH 未运行则 wuer 桥报红，不派发）",
     "AG-UI Dojo 源码：D:\\woek\\产物区\\外部仓库\\ag-ui（Next.js，pnpm；跑在 127.0.0.1:3001，由 dojo_gateway.py 反代到 3000）",
     "Node.js 22（agy_cdp_drive.mjs / wb_nizi_cdp.mjs 走 CDP 9224 / 9223）",
-    "Antigravity 桌面端需父亲手动以 --remote-debugging-port=9224 启动；9224 未开时协调者 health 如实报红"
+    "Antigravity 桌面端需操作员手动以 --remote-debugging-port=9224 启动；9224 未开时协调者 health 如实报红"
   ],
   "access": "HTTP 127.0.0.1:8096（REST + SSE + /workbench + /api/chat + AG-UI /agent）；本地 Dojo 网关 127.0.0.1:3000/workbench；协调者配置 PUT /api/coordinators/{id}；启动：python wb_server.py、python dojo_gateway.py、apps/dojo 下 next dev --webpack -p 3001；GET/PUT /api/settings/review-mode（三档自动验收设置）",
-  "triggers": "多agent工作台 / 工作台 / 建任务卡 / 确认方案派发 / 任务验收 / 编排服务 8096 / Dojo 3000 / workbench 前端 / 外部最高指挥官 / 普通对话 / AG-UI /agent / http-json / openai-compatible / antigravity-sdk / antigravity-cdp / 逆子适配器 / 自动验收 / review-mode / 规则校验 / 指挥官评审",
-  "fits": "阶段 B+C+D+E：编排服务底座 + 前端工作台 + 3000 网关挂载 /workbench + 外部最高指挥官适配器（http-json / openai-compatible / antigravity-sdk 只读 / antigravity-cdp 桌面端 CDP 9224）+ 逆子 WorkBuddy CDP 9223 真实执行者适配器（自然对话派活、office 预览页过滤）+ AG-UI 兼容 /agent + 三档自动验收引擎（manual/rule/coordinator + 防死循环 max_auto_retries）",
-  "not_for": "不改 Dojo 演示页与上游源码；不改钉版 wb_cdp_drive.mjs；不强杀/不自动重启任何宿主（含 Antigravity）；竖子适配器与 ag-ui/mcp/antigravity-cli 协调者仍为占位；自动验收默认 manual，不擅自启用",
+  "triggers": "多agent工作台 / 工作台 / 建任务卡 / 确认方案派发 / 任务验收 / 编排服务 8096 / Dojo 3000 / workbench 前端 / 外部最高指挥官 / 普通对话 / AG-UI /agent / http-json / openai-compatible / antigravity-sdk / antigravity-cdp / Agent-1适配器 / 自动验收 / review-mode / 规则校验 / 指挥官评审",
+  "fits": "阶段 B+C+D+E：编排服务底座 + 前端工作台 + 3000 网关挂载 /workbench + 外部最高指挥官适配器（http-json / openai-compatible / antigravity-sdk 只读 / antigravity-cdp 桌面端 CDP 9224）+ Agent-1 WorkBuddy CDP 9223 真实执行者适配器（自然对话派活、office 预览页过滤）+ AG-UI 兼容 /agent + 三档自动验收引擎（manual/rule/coordinator + 防死循环 max_auto_retries）",
+  "not_for": "不改 Dojo 演示页与上游源码；不改钉版 wb_cdp_drive.mjs；不强杀/不自动重启任何宿主（含 Antigravity）；Agent-2适配器与 ag-ui/mcp/antigravity-cli 协调者仍为占位；自动验收默认 manual，不擅自启用",
   "updated": "2026-12-21"
 }

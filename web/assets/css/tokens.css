@@ -1,0 +1,202 @@
+  /* 默认：曜石青铜 · 帝国舰桥（Warhammer Gothic Cogitator Dark，纯器物/建筑纹样，无人物） */
+  :root{
+    --font-serif:"Source Han Serif SC","Noto Serif SC","Songti SC","STSong",Georgia,serif;
+    --font-sans:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    --font-mono:"Cascadia Mono",Consolas,monospace;
+
+    --bg:#090b0f;
+    --bg-grid:rgba(207,165,90,.032);
+    --bg-glow-1:rgba(207,165,90,.10);
+    --bg-glow-2:rgba(200,62,59,.06);
+    --surface:rgba(17,21,29,.94);
+    --surface-solid:#12161f;
+    --surface-subtle:#171c28;
+    --surface-hover:#1e2535;
+    --line:rgba(207,165,90,.20);
+    --line-strong:rgba(207,165,90,.40);
+    --text:#ede6d6;
+    --text-2:#cbc2b0;
+    --muted:#8f8778;
+    --muted-2:#635d52;
+
+    --gold:#cfa55a;
+    --gold-hi:#ebd094;
+    --gold-deep:#8c692c;
+    --gold-bg:rgba(207,165,90,.12);
+    --gold-bd:rgba(207,165,90,.36);
+
+    --wax:#c83e3b;
+    --wax-bg:rgba(200,62,59,.14);
+    --wax-bd:rgba(200,62,59,.38);
+
+    --blue:#5c98dc; --blue-bg:rgba(92,152,220,.14); --blue-bd:rgba(92,152,220,.34);
+    --green:#3eb882; --green-bg:rgba(62,184,130,.14); --green-bd:rgba(62,184,130,.34);
+    --amber:#e0aa4f; --amber-bg:rgba(224,170,79,.14); --amber-bd:rgba(224,170,79,.34);
+    --red:#e05d5a; --red-bg:rgba(224,93,90,.15); --red-bd:rgba(224,93,90,.38);
+    --purple:#a98ae6; --purple-bg:rgba(169,138,230,.14); --purple-bd:rgba(169,138,230,.34);
+    --gray-bg:rgba(143,135,120,.16);
+
+    --shadow-sm:0 2px 6px rgba(0,0,0,.38);
+    --shadow-panel:0 2px 8px rgba(0,0,0,.45), 0 18px 42px -18px rgba(0,0,0,.75), inset 0 0 0 1px rgba(235,208,148,.05);
+    --shadow-float:0 24px 64px -12px rgba(0,0,0,.85);
+  }
+
+  /* 切换：羊皮卷轴 · 圣典手稿（Parchment Light） */
+  [data-theme="light"]{
+    --bg:#efe8d8;
+    --bg-grid:rgba(125,92,38,.045);
+    --bg-glow-1:rgba(176,133,56,.12);
+    --bg-glow-2:rgba(166,44,43,.05);
+    --surface:rgba(250,245,235,.95);
+    --surface-solid:#faf6ec;
+    --surface-subtle:#f1e9d9;
+    --surface-hover:#e8dec8;
+    --line:rgba(128,96,42,.22);
+    --line-strong:rgba(128,96,42,.40);
+    --text:#1c1e24;
+    --text-2:#3c404b;
+    --muted:#6c6455;
+    --muted-2:#968c7a;
+
+    --gold:#8d6624;
+    --gold-hi:#ad7f32;
+    --gold-deep:#634514;
+    --gold-bg:rgba(141,102,36,.10);
+    --gold-bd:rgba(141,102,36,.32);
+
+    --wax:#a62c2b;
+    --wax-bg:rgba(166,44,43,.10);
+    --wax-bd:rgba(166,44,43,.30);
+
+    --blue:#275896; --blue-bg:rgba(39,88,150,.10); --blue-bd:rgba(39,88,150,.26);
+    --green:#1e7652; --green-bg:rgba(30,118,82,.10); --green-bd:rgba(30,118,82,.26);
+    --amber:#a16415; --amber-bg:rgba(161,100,21,.11); --amber-bd:rgba(161,100,21,.28);
+    --red:#b33434; --red-bg:rgba(179,52,52,.10); --red-bd:rgba(179,52,52,.28);
+    --purple:#6442a3; --purple-bg:rgba(100,66,163,.10); --purple-bd:rgba(100,66,163,.26);
+    --gray-bg:rgba(108,100,85,.12);
+
+    --shadow-sm:0 1px 3px rgba(55,39,14,.08);
+    --shadow-panel:0 2px 6px rgba(55,39,14,.08), 0 14px 36px -18px rgba(55,39,14,.18), inset 0 1px 0 rgba(255,255,255,.75);
+    --shadow-float:0 22px 54px -14px rgba(45,33,12,.30);
+  }
+
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;
+    color:var(--text);
+    background:
+      radial-gradient(960px 420px at 50% -120px, var(--bg-glow-1), transparent 72%),
+      radial-gradient(640px 360px at 90% 10%, var(--bg-glow-2), transparent 68%),
+      linear-gradient(var(--bg-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--bg-grid) 1px, transparent 1px),
+      var(--bg);
+    background-size:auto, auto, 28px 28px, 28px 28px, auto;
+    font:13.5px/1.6 var(--font-sans);
+    overflow:hidden;
+    -webkit-font-smoothing:antialiased;
+  }
+
+  ::-webkit-scrollbar{width:5px;height:5px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:2px}
+  ::-webkit-scrollbar-thumb:hover{background:var(--gold)}
+
+  /* 顶栏（精简主导航，58px） */
+  .topbar{
+    display:flex;align-items:center;gap:12px;flex-wrap:nowrap;
+    padding:0 16px;height:58px;
+    background:var(--surface);
+    border-bottom:1px solid var(--line);
+    position:relative;z-index:20;
+    white-space:nowrap;
+  }
+  .topbar > *{flex-shrink:0;white-space:nowrap}
+  .topbar > .spacer{flex:1 1 auto;min-width:0}
+  .topbar::after{
+    content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;
+    background:linear-gradient(90deg, transparent 0%, var(--gold-bd) 20%, var(--gold) 50%, var(--gold-bd) 80%, transparent 100%);
+    pointer-events:none;
+  }
+  .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none;white-space:nowrap}
+  .brand-logo{
+    width:36px;height:36px;flex:none;
+    background:linear-gradient(145deg,#221e17 0%,#12151e 100%);
+    border:1px solid var(--gold-bd);
+    clip-path:polygon(6px 0, calc(100% - 6px) 0, 100% 6px, 100% calc(100% - 6px), calc(100% - 6px) 100%, 6px 100%, 0 calc(100% - 6px), 0 6px);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:inset 0 0 12px rgba(207,165,90,.22);
+    color:var(--gold-hi);
+  }
+  [data-theme="light"] .brand-logo{background:linear-gradient(145deg,#252019 0%,#181b24 100%);color:#ebd094}
+  .brand-text{display:flex;flex-direction:column;line-height:1.15}
+  .brand-title{
+    font-family:var(--font-serif);font-weight:700;font-size:17px;letter-spacing:.08em;
+    display:flex;align-items:center;gap:10px;color:var(--text);white-space:nowrap;
+  }
+  .brand-sub{font-size:10px;color:var(--muted);margin-top:3px;letter-spacing:.08em;text-transform:uppercase;font-family:var(--font-mono);white-space:nowrap}
+  .svc-tag{
+    display:inline-flex;align-items:center;gap:5px;
+    font-family:var(--font-mono);letter-spacing:.02em;
+    font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:3px;
+    background:var(--green-bg);color:var(--green);border:1px solid var(--green-bd);
+  }
+  .svc-tag.off{background:var(--red-bg);color:var(--red);border-color:var(--red-bd)}
+
+  .spacer{flex:1}
+
+  .coord-capsule{
+    display:flex;align-items:center;gap:6px;
+    padding:4px 6px 4px 9px;border-radius:4px;
+    background:var(--surface-subtle);border:1px solid var(--line);
+    font-size:12px;color:var(--muted);white-space:nowrap;flex:none;
+  }
+  .coord-capsule select{
+    padding:4px 8px;border:1px solid var(--line);border-radius:3px;
+    background:var(--surface-solid);color:var(--text);font-size:12px;font-weight:500;
+    cursor:pointer;outline:none;max-width:150px;min-width:0;
+  }
+  .coord-capsule select:focus{border-color:var(--gold)}
+  .coord-badge{
+    display:inline-flex;align-items:center;gap:5px;
+    padding:3px 9px;border-radius:3px;font-size:11px;font-weight:600;
+    background:var(--gray-bg);color:var(--muted);max-width:200px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .coord-badge.ok{background:var(--green-bg);color:var(--green);border:1px solid var(--green-bd)}
+  .coord-badge.err{background:var(--red-bg);color:var(--red);border:1px solid var(--red-bd)}
+
+  .top-actions{display:flex;align-items:center;gap:8px;position:relative;flex:none;white-space:nowrap}
+  .top-actions .btn{white-space:nowrap;flex-shrink:0}
+
+  /* 顶栏「⚙ 策略」悬浮弹层（收纳验收模式与结项推送，解放顶部空间） */
+  .policy-wrap{position:relative;display:inline-flex}
+  .policy-btn{gap:5px;font-size:12px;padding:5px 10px;height:32px}
+  .policy-btn .p-dot{width:6px;height:6px;border-radius:50%;background:var(--gold);display:inline-block}
+  .policy-pop{
+    display:none;position:absolute;top:calc(100% + 8px);right:0;z-index:80;
+    width:348px;padding:14px 15px;border-radius:5px;
+    background:var(--surface-solid);border:1px solid var(--gold-bd);
+    box-shadow:0 16px 40px rgba(0,0,0,.55), 0 0 0 1px rgba(207,165,90,.12);
+    flex-direction:column;gap:12px;
+  }
+  .policy-pop.on{display:flex}
+  .policy-sec{display:flex;flex-direction:column;gap:6px}
+  .policy-hd{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:700;color:var(--gold-hi);letter-spacing:.04em}
+  [data-theme="light"] .policy-hd{color:var(--gold-deep)}
+  .policy-sub{font-size:10.5px;color:var(--muted);font-family:var(--font-mono);font-weight:500}
+  .policy-row{display:flex;align-items:center;gap:8px;justify-content:space-between}
+  .policy-sep{height:1px;background:var(--line)}
+
+  /* T-20261222-010：顶栏急停开关（暂停/恢复派发） */
+  .sched-btn{gap:5px;font-size:12px;padding:5px 10px;height:32px;transition:.14s}
+  .sched-btn.paused{
+    color:var(--amber);background:var(--amber-bg);border-color:var(--amber);
+    font-weight:700;animation:schedPulse 1.8s ease-in-out infinite;
+  }
+  .sched-btn.paused:hover{background:var(--amber-bg);border-color:var(--amber);filter:brightness(1.08)}
+  .sched-btn:disabled{opacity:.55;cursor:wait}
+  @keyframes schedPulse{
+    0%,100%{box-shadow:0 0 0 1px var(--amber-bd),0 0 6px rgba(224,170,79,.18)}
+    50%{box-shadow:0 0 0 1px var(--amber),0 0 14px rgba(224,170,79,.45)}
+  }
