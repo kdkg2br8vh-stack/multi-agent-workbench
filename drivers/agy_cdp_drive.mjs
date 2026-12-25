@@ -142,10 +142,14 @@ const STATE_JS = `(() => {
   };
   const sendBtn = info(sendEl);
   const stopBtn = info(stopEl);
-  const busy = !!(stopEl && vis(stopEl)) || !!pendingEl;
   const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
   const agentEls = [...document.querySelectorAll('[data-testid="agent-response"]')];
   const lastAgentEl = agentEls[agentEls.length - 1] || null;
+  const lastAgentWorking = !!(lastAgentEl && (
+    lastAgentEl.querySelector('[data-testid="status-loading-spinner"]')
+    || /^\\s*Agent\\s+working\\b/i.test(lastAgentEl.innerText || "")
+  ));
+  const busy = !!(stopEl && vis(stopEl)) || !!pendingEl || lastAgentWorking;
   let lastText = "";
   if (lastAgentEl) {
     const pts = [...lastAgentEl.querySelectorAll('[data-testid="planner-response-text"]')];
@@ -172,26 +176,64 @@ const READ_LAST_JS = `(() => {
   const pts = [...lastAgentEl.querySelectorAll('[data-testid="planner-response-text"]')];
   const hasTurnCards = !!lastAgentEl.querySelector('[data-testid="turn-cards-container"]');
   const rawText = (lastAgentEl.innerText || "").trim();
+  const isAgentWorking = /^\\s*Agent\\s+working\\b/i.test(rawText);
   const stillRunningText = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)(\\s|\\n|$)/i.test(rawText);
   const hasActiveBgSpinner = !!(
-    lastAgentEl.querySelector('[aria-busy="true"], [data-status="running"], .animate-spin')
+    lastAgentEl.querySelector('[data-testid="status-loading-spinner"], [aria-busy="true"], [data-status="running"], .animate-spin')
     || document.querySelector('[data-testid="background-task-running"], [data-testid="running-tasks-indicator"]')
   );
+  // 检查本轮 step-plan 是否仍有未完成步骤（例如后台任务运行中暂停在 1/4 steps 或存在 In progress / Not started）
+  let incompleteSteps = false;
+  let stepSummary = "";
+  const stepItems = [...lastAgentEl.querySelectorAll('[data-testid="step-plan-item"]')];
+  if (stepItems.length > 0) {
+    for (const si of stepItems) {
+      const stTxt = (si.innerText || "").trim();
+      if (/\\b(In progress|Not started)\\b/i.test(stTxt) || /(进行中|待开始)/.test(stTxt)) {
+        incompleteSteps = true;
+        stepSummary = stTxt.slice(0, 60);
+        break;
+      }
+    }
+  }
+  const stepChips = [...lastAgentEl.querySelectorAll('[data-testid="step-plan-chip"]')];
+  for (const sc of stepChips) {
+    const scTxt = (sc.innerText || sc.getAttribute("aria-label") || "").trim();
+    const m = /(\\d+)\\s*\\/\\s*(\\d+)\\s*steps?/i.exec(scTxt);
+    if (m) {
+      const doneN = parseInt(m[1], 10);
+      const totN = parseInt(m[2], 10);
+      if (totN > 0 && doneN < totN) {
+        incompleteSteps = true;
+        stepSummary = m[0];
+      }
+    }
+  }
   const ptsText = pts.length > 0 ? pts.map((p) => p.innerText || "").join("\\n\\n").trim() : "";
   let cleanBody = "";
-  if (!ptsText && hasTurnCards && !stillRunningText) {
+  if (!ptsText && hasTurnCards && !stillRunningText && !isAgentWorking) {
     const clone = lastAgentEl.cloneNode(true);
-    clone.querySelectorAll('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="agy-completion-time"], [data-testid="files-changed"], .sr-only, button').forEach((n) => n.remove());
+    clone.querySelectorAll('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="agy-completion-time"], [data-testid="files-changed"], [data-testid="step-plan"], [data-testid="step-plan-chip"], .sr-only, button').forEach((n) => n.remove());
     cleanBody = (clone.innerText || "")
-      .replace(/^\\s*(Agent\\s+said|助手回复)\\s*\\n?/i, "")
+      .replace(/^\\s*(Agent\\s+said|Agent\\s+working|助手回复)\\s*\\n?/i, "")
       .replace(/^\\s*用时\\s*[^\\n]+\\n?/, "")
       .replace(/\\n?\\d+\\s+files?\\s+changed\\s*[+\\-\\d\\s]*$/i, "")
       .trim();
   }
   const reply = (ptsText || cleanBody).trim();
-  const hasFinalText = (pts.length > 0 || hasTurnCards) && !stillRunningText && !hasActiveBgSpinner && reply.length > 0;
+  const hasFinalText = (pts.length > 0 || hasTurnCards) && !isAgentWorking && !stillRunningText && !hasActiveBgSpinner && reply.length > 0;
   const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
-  return { agentCount: agentEls.length, userCount: userEls.length, hasFinalText, reply, rawHead: rawText.slice(0, 60) };
+  return {
+    agentCount: agentEls.length,
+    userCount: userEls.length,
+    hasFinalText,
+    isAgentWorking,
+    hasActiveBgSpinner,
+    incompleteSteps,
+    stepSummary,
+    reply,
+    rawHead: rawText.slice(0, 60)
+  };
 })()`;
 
 async function stateOf(c) {
@@ -352,17 +394,30 @@ async function pollOnce(c, cursor) {
   }
   const reply = (rd && rd.reply) || "";
   const hasFinalText = !!(rd && rd.hasFinalText);
+  const incompleteSteps = !!(rd && rd.incompleteSteps);
   const isTransient = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)[.。…]*$/i.test(reply);
-  // 若指挥官先输出了一句“正在后台执行…完成后立即回报”的短过渡提示，说明后续还有真正最终回复，继续等待不提前截断
-  const isInterimProgress = reply.length < 180 && /(完成后(立即)?回报|马上回报|正在同步推送|正在后台|等待.*完成)/.test(reply);
-  if (st.busy || !hasFinalText || !reply || isTransient || isInterimProgress) {
+  // 若指挥官先输出了一句“正在后台执行/刷新/推送/复跑…完成后回报”的短过渡提示，说明后续还有真正最终回复，继续等待不提前截断
+  const isInterimProgress = reply.length < 240 && /(完成后(立即)?回报|马上回报|完成后.*(回报|通知|重载|验证|复核)|正在[^。！？\n]{0,36}(推送|同步|执行|运行|测试|拉取|编译|验证|复跑|核验|刷新|重载|导出|构建|处理|安装|下载)|正在后台|等待.*(完成|通知|结束)|后台任务.*(运行|执行)中)/.test(reply);
+  if (st.busy || !hasFinalText || !reply || isTransient) {
     return {
       ok: true,
       status: "running",
-      detail: st.busy ? "generating" : (isInterimProgress ? "waiting background task completion" : (!hasFinalText ? "waiting final response" : "transient")),
+      detail: st.busy ? "generating" : (!hasFinalText ? "waiting final response" : "transient"),
       counts: { user: userCount, agent: agentCount },
       busy: !!st.busy,
       reply_head: (reply || (rd && rd.rawHead) || "").slice(0, 80)
+    };
+  }
+  if (incompleteSteps || isInterimProgress) {
+    return {
+      ok: true,
+      status: "interim",
+      reply,
+      detail: incompleteSteps ? ("waiting incomplete steps: " + (rd.stepSummary || "in_progress")) : "waiting background task completion",
+      counts: { user: userCount, agent: agentCount },
+      busy: false,
+      cursor_after: st.cursor,
+      reply_head: reply.slice(0, 80)
     };
   }
   return { ok: true, status: "done", reply, counts: { user: userCount, agent: agentCount }, busy: false,
@@ -410,13 +465,18 @@ async function main() {
     }
     if (cmd === "poll") {
       const deadline = Date.now() + Math.max(0, args.wait || 0);
+      const interimGraceMs = Math.min(180000, Math.max(45000, Math.floor((args.wait || 0) * 0.6)));
       let r;
       let stableText = null;
       let stableHits = 0;
+      let interimText = null;
+      let interimSince = 0;
       do {
         r = await pollOnce(c, args.cursor);
         if (!args.wait) break;
         if (r.status === "done") {
+          interimText = null;
+          interimSince = 0;
           if (r.reply === stableText) {
             stableHits += 1;
           } else {
@@ -425,13 +485,29 @@ async function main() {
           }
           const needHits = (stableText && stableText.length < 140) ? 8 : 5;
           if (stableHits >= needHits) break;
+        } else if (r.status === "interim") {
+          stableText = null;
+          stableHits = 0;
+          if (r.reply !== interimText) {
+            interimText = r.reply;
+            interimSince = Date.now();
+          } else if (interimSince && (Date.now() - interimSince) >= interimGraceMs) {
+            // 若过渡态或未完步骤在宽限窗（默认 180s）内彻底无任何新变化，降级为最终结果避免误超时
+            r = { ...r, status: "done", at: new Date().toISOString() };
+            break;
+          }
         } else {
           stableText = null;
           stableHits = 0;
+          interimText = null;
+          interimSince = 0;
         }
         if (Date.now() >= deadline) break;
         await sleep(600);
       } while (true);
+      if (r.status === "interim" && r.reply) {
+        r = { ...r, status: "done", at: new Date().toISOString() };
+      }
       if (r.status === "running" && args.wait && Date.now() >= deadline) {
         r = { ...r, status: "timeout", detail: r.detail || "wait-timeout" };
         emit(r, 4);

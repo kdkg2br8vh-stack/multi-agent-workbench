@@ -4,6 +4,11 @@
     .ribbon-right{display:none}
     .layout{grid-template-columns:296px minmax(0,1fr) 288px;gap:10px;padding:10px}
   }
+  @media (max-width: 960px){
+    .split-view{grid-template-columns:minmax(0,1fr);overflow-y:auto}
+    .split-view > .panel:last-child{min-height:260px}
+    .msg{max-width:96%}
+  }
   /* ===== v4 五视图控制塔（神经突触 DAG / Pre-Flight / 编队 / 锁审计 / 策略） ===== */
   .v4-shell{display:grid;grid-template-rows:58px minmax(0,1fr);height:100vh}
   .body-grid{display:grid;grid-template-columns:68px minmax(0,1fr);height:calc(100vh - 58px);overflow:hidden}
