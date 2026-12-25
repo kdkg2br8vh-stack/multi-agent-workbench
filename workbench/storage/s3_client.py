@@ -65,9 +65,11 @@ class S3Client:
         return clean
 
     def _build_url_and_canonical_uri(self, key: str = "") -> tuple[str, str, str]:
+        if any(c in self.endpoint_url for c in ("\r", "\n", "\x00")) or any(c in self.bucket for c in ("\r", "\n", "\x00")):
+            raise S3Error("invalid control character in S3 endpoint or bucket", 400)
         parsed = urllib.parse.urlparse(self.endpoint_url)
-        if not parsed.scheme or not parsed.netloc:
-            raise S3Error(f"invalid S3 endpoint_url: {self.endpoint_url}", 400)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            raise S3Error(f"invalid S3 endpoint_url (only http/https allowed): {self.endpoint_url}", 400)
         quoted_key = urllib.parse.quote(key.lstrip("/"), safe="/-_.~")
         if self.force_path_style:
             host = parsed.netloc

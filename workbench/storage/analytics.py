@@ -18,10 +18,11 @@ except Exception:
 from workbench.storage.s3_client import S3Client, S3Error
 
 _FORBIDDEN_SQL_RE = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|CALL|SET|RESET|CHECKPOINT|VACUUM|GRANT|REVOKE)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|CALL|SET|RESET|CHECKPOINT|VACUUM|GRANT|REVOKE|READ_TEXT|READ_BLOB|READ_CSV|READ_CSV_AUTO|READ_PARQUET|READ_JSON|READ_JSON_AUTO|READ_NDJSON|READ_NDJSON_AUTO|READ_NDJSON_OBJECTS|READ_XLSX|GLOB|SNIFF_CSV|SQLITE_SCAN|SQLITE_ATTACH|GETENV|DUCKDB_SETTINGS|DUCKDB_SECRETS|DUCKDB_EXTENSIONS|HTTP_GET|PARSE_FILENAME|PARQUET_SCAN|PARQUET_METADATA|PARQUET_SCHEMA|ICEBERG_SCAN|DELTA_SCAN)\b",
     re.IGNORECASE,
 )
 _ALLOWED_START_RE = re.compile(r"^\s*(SELECT|WITH|DESCRIBE|SHOW|EXPLAIN|SUMMARIZE)\b", re.IGNORECASE)
+_DAY_TAG_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
 
 def _parse_iso_ts(s: str | None) -> float | None:
@@ -396,6 +397,8 @@ class DuckDbAnalytics:
             return {"ok": False, "error": "duckdb 未安装"}
         t0 = time.perf_counter()
         dt_str = str(day_tag or _dt.datetime.now().strftime("%Y-%m-%d")).strip()
+        if not _DAY_TAG_RE.fullmatch(dt_str) or ".." in dt_str:
+            return {"ok": False, "error": f"非法 day_tag: {dt_str}"}
         base_dir = Path(self._parquet_dir_fn())
         part_dir = base_dir / f"dt={dt_str}"
         part_dir.mkdir(parents=True, exist_ok=True)
@@ -452,6 +455,8 @@ class DuckDbAnalytics:
             return {"ok": False, "error": "SQL 不能为空"}
         if ";" in raw:
             return {"ok": False, "error": "只允许执行单条只读 SQL 语句"}
+        if "--" in raw or "/*" in raw:
+            return {"ok": False, "error": "只读查询不允许包含 SQL 注释符号"}
         if not _ALLOWED_START_RE.match(raw):
             return {"ok": False, "error": "只允许 SELECT / WITH / DESCRIBE / SHOW / SUMMARIZE 只读查询"}
         if _FORBIDDEN_SQL_RE.search(raw):
@@ -460,6 +465,7 @@ class DuckDbAnalytics:
         t0 = time.perf_counter()
         con = self._open_mem_duck(project_id=project_id)
         try:
+            con.execute("SET enable_external_access = false")
             cur = con.execute(raw)
             cols = [d[0] for d in (cur.description or [])]
             fetched = cur.fetchmany(lim + 1)

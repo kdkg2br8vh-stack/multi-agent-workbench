@@ -191,19 +191,24 @@
               <button class="btn ghost small" id="clearChatBtn" style="margin-left:4px" title="清空本页本地对话、方案草案与结项战报卡（不删后端记录）">清屏</button>
             </div>
             <div class="msgs" id="msgs"></div>
-            <div class="composer-dock">
+            <div class="composer-dock" id="composerDock">
               <div class="composer-top">
-                <div class="mode-switch" id="modeSwitch">
-                  <div class="m on" data-mode="chat">💬 普通对话</div>
-                  <div class="m" data-mode="plan">📋 生成方案</div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <div class="mode-switch" id="modeSwitch">
+                    <div class="m on" data-mode="chat">💬 普通对话</div>
+                    <div class="m" data-mode="plan">📋 生成方案</div>
+                  </div>
+                  <button type="button" class="btn small" id="attachBtn" title="上传图片或文件（也可直接拖拽进输入框或 Ctrl+V 粘贴截图）">📎 附件</button>
+                  <input type="file" id="attachFileInput" multiple style="display:none" accept="image/*,.pdf,.md,.txt,.json,.csv,.xlsx,.xls,.doc,.docx,.py,.js,.ts,.html,.css,.sql,.log,.xml,.yaml,.yml,.rddx,.zip">
                 </div>
-                <span class="kbd-hint">Ctrl+Enter 发送 · Ctrl+K 命令面板 · Esc 关闭</span>
+                <span class="kbd-hint">Ctrl+Enter 发送 · Ctrl+V 粘图 · Ctrl+K 检索</span>
               </div>
+              <div class="attach-tray" id="attachTray" style="display:none"></div>
               <div class="composer">
-                <textarea id="goalInput" placeholder="直接和最高指挥官对话（不走确认闸、不建卡入队）…"></textarea>
+                <textarea id="goalInput" placeholder="直接和最高指挥官对话（支持拖拽文件或 Ctrl+V 粘贴截图）…"></textarea>
                 <button class="btn primary" id="sendBtn">发送对话</button>
               </div>
-              <div class="hint" id="composerHint">普通对话只回文本，绝不建卡入队；切到「生成方案」才出草案，且须操作员在确认闸勾选后才会派发。</div>
+              <div class="hint" id="composerHint">普通对话只回文本，绝不建卡入队；支持 📎 上传、拖拽文件或 Ctrl+V 直接粘贴截图，附件路径自动透传给指挥官与执行者。</div>
             </div>
           </div>
 

@@ -89,7 +89,17 @@ function renderMsgs(){
     if(it.kind === 'summary'){ html += renderSummaryCard(it.s); continue; }
     const m = it.m;
     if(m.role === 'user'){
-      html += `<div class="msg user"><div class="who">操作员 · ${esc(m.time)}</div>${esc(m.text)}</div>`;
+      const atts = Array.isArray(m.attachments) ? m.attachments : [];
+      const attHtml = atts.length ? `<div class="msg-atts">${atts.map(a => {
+        const u = String(a && a.url || '');
+        const safe = u.startsWith('/api/uploads/');
+        const href = safe ? (API_BASE + u) : '#';
+        if(a && a.is_image && safe){
+          return `<a class="msg-att-img" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(a.path || a.name)}"><img src="${esc(href)}" alt="${esc(a.name)}"><span>${esc(a.name)}</span></a>`;
+        }
+        return `<a class="msg-att-file" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(a.path || a.name)}">📄 ${esc(a.name)}</a>`;
+      }).join('')}</div>` : '';
+      html += `<div class="msg user"><div class="who">操作员 · ${esc(m.time)}</div>${esc(m.text)}${attHtml}</div>`;
     } else if(m.role === 'assistant'){
       html += `<div class="msg bot"><div class="who">${esc(m.who || '最高指挥官')} · ${esc(m.time)}</div><div class="md">${mdRender(m.text)}</div><div class="msg-tools"><button onclick="copyMsg(${it.i})">复制</button><button onclick="quoteMsg(${it.i})">引用续问</button></div></div>`;
     } else {

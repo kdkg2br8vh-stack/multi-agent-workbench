@@ -610,12 +610,64 @@ class PlansMixin:
                                  {"coordinator_id": coord.get("id")})
         return res
 
+    def _format_attachments_block(self, attachments) -> str:
+        if not isinstance(attachments, list) or not attachments:
+            return ""
+        udir = self._uploads_dir().resolve()
+        lines = []
+        for idx, a in enumerate(attachments[:20], 1):
+            if not isinstance(a, dict):
+                continue
+            resolved_path = ""
+            uid = str(a.get("id") or "").strip()
+            if uid:
+                try:
+                    resolved_path = str(self.get_upload_path(uid))
+                except WorkbenchError:
+                    continue
+            else:
+                raw_path = str(a.get("path") or "").strip()
+                if not raw_path:
+                    continue
+                try:
+                    cand = Path(raw_path).resolve()
+                    if os.path.commonpath([str(udir), str(cand)]) != str(udir) or not cand.is_file():
+                        continue
+                    resolved_path = str(cand)
+                except (ValueError, OSError):
+                    continue
+            clean_path = re.sub(r"[\x00-\x1f\x7f]+", " ", resolved_path).strip()
+            raw_name = str(a.get("name") or os.path.basename(clean_path) or f"attachment-{idx}")
+            clean_name = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_name).strip()[:120] or f"attachment-{idx}"
+            if not clean_path:
+                continue
+            ext = os.path.splitext(clean_path)[1].lower()
+            is_img = bool(a.get("is_image")) and ext != ".svg"
+            kind = "图片" if is_img else "文件"
+            try:
+                sz = int(a.get("size") or 0)
+            except Exception:
+                sz = 0
+            sz_txt = (f"{sz / 1048576:.2f} MB" if sz >= 1048576 else (f"{sz / 1024:.1f} KB" if sz >= 1024 else f"{sz} B")) if sz > 0 else ""
+            lines.append(f"{idx}) [{kind}] {clean_name}" + (f" ({sz_txt})" if sz_txt else "") + f" -> {clean_path}")
+        if not lines:
+            return ""
+        return (
+            "\n\n【操作员附带的本地附件（请直接读取以下绝对路径；若拆解方案请将路径透传给下游执行者）】\n"
+            + "\n".join(lines)
+        )
+
     def request_plan(self, body: dict, actor: str = "user") -> dict:
         if not isinstance(body, dict):
             raise WorkbenchError("body must be an object", 400)
+        attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
         goal = str(body.get("goal") or "").strip()
+        if not goal and attachments:
+            goal = "请结合我上传的附件制定执行方案"
         if not goal:
             raise WorkbenchError("goal is required", 400)
+        att_block = self._format_attachments_block(attachments)
+        goal_for_coord = goal + att_block if att_block else goal
         project_id = self._resolve_project_id(body.get("project_id"), allow_all=False)
         coord_id = str(body.get("coordinator_id") or self.get_active_coordinator_id())
         with self.lock:
@@ -676,7 +728,8 @@ class PlansMixin:
         # 外部最高指挥官（http-json / openai-compatible / antigravity-sdk ...）
         req = {
             "protocol": COORDINATOR_PROTOCOL,
-            "goal": goal,
+            "goal": goal_for_coord,
+            "attachments": attachments,
             "thread_id": body.get("thread_id"),
             "clarifications": body.get("clarifications"),
             "board": self._board_snapshot(project_id=project_id),
@@ -687,7 +740,7 @@ class PlansMixin:
         if isinstance(res, dict) and res.get("plain_reply"):
             plain = str(res.get("plain_reply") or "")
             self.emit("plan.plain_reply", coordinator_id=coord_id, actor=actor,
-                      payload={"goal": goal, "reply": plain[:1000], "chars": len(plain)})
+                      payload={"goal": goal, "reply": plain[:64000], "chars": len(plain)})
             return {"id": None, "state": "plain_reply", "reply": plain, "goal": goal,
                     "coordinator_id": coord_id, "coordinator_name": coord.get("name") or coord_id,
                     "thread_id": res.get("thread_id")}
@@ -792,7 +845,7 @@ class PlansMixin:
         if isinstance(res, dict) and res.get("plain_reply"):
             plain = str(res.get("plain_reply") or "")
             self.emit("plan.plain_reply", plan_id=plan_id, coordinator_id=coord["id"], actor=actor,
-                      payload={"reply": plain[:1000], "chars": len(plain), "from": "clarify"})
+                      payload={"reply": plain[:64000], "chars": len(plain), "from": "clarify"})
             return {"id": plan_id, "state": "plain_reply", "reply": plain,
                     "coordinator_id": coord["id"],
                     "thread_id": row.get("thread_id") or body.get("thread_id")}
@@ -839,8 +892,13 @@ class PlansMixin:
                                  if isinstance(p, dict) and p.get("type") in ("text", "input_text")]
                         text = "".join(parts).strip()
                     break
+        attachments = body.get("attachments") if isinstance(body.get("attachments"), list) else []
+        if not text and attachments:
+            text = "请查看我上传的附件并处理"
         if not text:
             raise WorkbenchError("message is required", 400)
+        att_block = self._format_attachments_block(attachments)
+        text_for_coord = text + att_block if att_block else text
         coord_id = str(body.get("coordinator_id") or self.get_active_coordinator_id())
         with self.lock:
             coord = self.conn.execute("SELECT * FROM coordinators WHERE id=?", (coord_id,)).fetchone()
@@ -855,7 +913,7 @@ class PlansMixin:
             raise WorkbenchError("coordinator unavailable: %s" % coord_id, 503,
                                  {"coordinator_id": coord_id, "health": health})
         adapter = self._coord_adapter(coord)
-        req = {"message": text, "thread_id": body.get("thread_id"), "coordinator_id": coord_id,
+        req = {"message": text_for_coord, "attachments": attachments, "thread_id": body.get("thread_id"), "coordinator_id": coord_id,
                "messages": body.get("messages")}
         try:
             res = adapter.chat(req)

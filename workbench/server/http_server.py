@@ -46,8 +46,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import gzip
 import json
+import mimetypes
 import os
 import queue
 import subprocess
@@ -272,10 +274,10 @@ class WBHandler(BaseHTTPRequestHandler):
         elif not origin:
             self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,PATCH,PUT,DELETE,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, X-WB-Actor, Authorization, Accept")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, X-WB-Actor, X-File-Name, Authorization, Accept")
         self.send_header("Access-Control-Max-Age", "600")
 
-    def _send_bytes(self, status: int, ctype: str, buf: bytes, precompressed_gz: bytes | None = None):
+    def _send_bytes(self, status: int, ctype: str, buf: bytes, precompressed_gz: bytes | None = None, extra_headers: dict | None = None):
         ae = (self.headers.get("Accept-Encoding") or "").lower()
         use_gz = ("gzip" in ae) and (precompressed_gz is not None or len(buf) > 1024)
         if use_gz:
@@ -287,6 +289,8 @@ class WBHandler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(buf)))
         self.send_header("Cache-Control", "no-store")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(str(hk), str(hv))
         self._cors()
         self.end_headers()
         self.wfile.write(buf)
@@ -295,14 +299,14 @@ class WBHandler(BaseHTTPRequestHandler):
         buf = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self._send_bytes(status, "application/json; charset=utf-8", buf)
 
-    def _read_json(self) -> dict:
+    def _read_json(self, max_bytes: int = 5 * 1024 * 1024) -> dict:
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except Exception:
             n = 0
         if n <= 0:
             return {}
-        if n > 5 * 1024 * 1024:
+        if n > max_bytes:
             raise WorkbenchError("request body too large", 413)
         raw = self.rfile.read(n)
         try:
@@ -338,8 +342,14 @@ class WBHandler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._json(500, {"error": "internal", "detail": str(e)})
 
+    def _check_origin(self):
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin not in ALLOWED_ORIGINS:
+            raise WorkbenchError("forbidden origin: %s" % origin, 403)
+
     def do_POST(self):
         try:
+            self._check_origin()
             self._route_post()
         except WorkbenchError as e:
             self._json(e.status, e.to_dict())
@@ -351,6 +361,7 @@ class WBHandler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         try:
+            self._check_origin()
             self._route_patch()
         except WorkbenchError as e:
             self._json(e.status, e.to_dict())
@@ -362,6 +373,7 @@ class WBHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         try:
+            self._check_origin()
             self._route_put()
         except WorkbenchError as e:
             self._json(e.status, e.to_dict())
@@ -373,6 +385,7 @@ class WBHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         try:
+            self._check_origin()
             self._route_delete()
         except WorkbenchError as e:
             self._json(e.status, e.to_dict())
@@ -456,43 +469,6 @@ class WBHandler(BaseHTTPRequestHandler):
         if segs == ["api", "board"]:
             proj_q = str((q.get("project_id") or [""])[0]).strip() or None
             return self._json(200, core.board(fresh=fresh, project_id=proj_q))
-        if segs == ["api", "fs", "pick-dir"]:
-            client_ip = str((self.client_address or ("",))[0] or "")
-            if client_ip not in ("127.0.0.1", "::1", "localhost"):
-                raise WorkbenchError("仅允许本机回环地址调用本地目录选择器", 403)
-            return self._json(200, _pick_local_directory(
-                initial_dir=str((body or {}).get("initial_dir") or ""),
-                title=str((body or {}).get("title") or "选择工作目录"),
-            ))
-        if segs == ["api", "storage", "fts", "rebuild"]:
-            return self._json(200, core.rebuild_fts_index())
-        if segs == ["api", "storage", "ltx", "snapshot"]:
-            return self._json(200, core.capture_ltx_snapshot(
-                force_full=bool((body or {}).get("force_full", False)),
-                sync_s3=bool((body or {}).get("sync_s3", True)),
-                actor=actor,
-            ))
-        if segs == ["api", "storage", "ltx", "sync-s3"]:
-            return self._json(200, core.sync_ltx_to_s3(actor=actor))
-        if segs == ["api", "storage", "ltx", "verify-pitr"]:
-            tx = (body or {}).get("max_txid")
-            return self._json(200, core.verify_ltx_pitr(max_txid=int(tx) if tx is not None and str(tx).strip() else None))
-        if segs == ["api", "storage", "litestream"]:
-            return self._json(200, core.toggle_litestream(enabled=bool((body or {}).get("enabled", False)), actor=actor))
-        if segs == ["api", "storage", "s3", "test"]:
-            return self._json(200, core.test_storage_s3(body))
-        if segs == ["api", "analytics", "parquet"]:
-            return self._json(200, core.export_parquet_archive(
-                sync_s3=bool((body or {}).get("sync_s3", True)),
-                day_tag=str((body or {}).get("day_tag") or "").strip() or None,
-                actor=actor,
-            ))
-        if segs == ["api", "analytics", "query"]:
-            return self._json(200, core.run_analytics_query(
-                sql=str((body or {}).get("sql") or ""),
-                project_id=str((body or {}).get("project_id") or "").strip() or None,
-                max_rows=int((body or {}).get("max_rows") or 200),
-            ))
         if segs == ["api", "projects"]:
             return self._json(200, {"projects": core.list_projects()})
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "projects" and segs[3] == "memory":
@@ -550,6 +526,32 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.fts_search(qstr, project_id=proj_q, types=types, limit=lim))
         if segs == ["api", "storage", "status"]:
             return self._json(200, core.get_storage_status())
+        if len(segs) == 3 and segs[0] == "api" and segs[1] == "uploads":
+            target = core.get_upload_path(segs[2])
+            raw = target.read_bytes()
+            ext = target.suffix.lower()
+            safe_inline = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".gif": "image/gif",
+                ".webp": "image/webp",
+                ".bmp": "image/bmp",
+                ".pdf": "application/pdf",
+                ".txt": "text/plain; charset=utf-8",
+            }
+            sec_headers = {
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            }
+            if ext in safe_inline:
+                ctype = safe_inline[ext]
+                sec_headers["Content-Disposition"] = "inline"
+            else:
+                ctype = "application/octet-stream"
+                dl_name = "".join(ch if (32 <= ord(ch) < 127 and ch not in '"\\;') else "_" for ch in target.name)[:80] or "download.bin"
+                sec_headers["Content-Disposition"] = f'attachment; filename="{dl_name}"'
+            return self._send_bytes(200, ctype, raw, extra_headers=sec_headers)
         if segs == ["api", "analytics", "overview"]:
             proj_q = str((q.get("project_id") or [""])[0]).strip() or None
             return self._json(200, core.get_analytics_overview(project_id=proj_q))
@@ -558,6 +560,41 @@ class WBHandler(BaseHTTPRequestHandler):
     def _route_post(self):
         p, segs = self._segments()
         core = self.server.core
+        if segs == ["api", "uploads"]:
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            actor = self._actor(None)
+            if "application/json" in ctype:
+                body = self._read_json(max_bytes=30 * 1024 * 1024)
+                actor = self._actor(body)
+                b64 = str(body.get("data_base64") or "").strip()
+                if "," in b64 and b64.startswith("data:"):
+                    b64 = b64.split(",", 1)[1]
+                try:
+                    raw_bytes = base64.b64decode(b64, validate=False)
+                except Exception:
+                    raise WorkbenchError("invalid base64 payload", 400)
+                return self._json(201, core.save_upload(
+                    filename=str(body.get("filename") or "upload.bin"),
+                    content_bytes=raw_bytes,
+                    content_type=str(body.get("content_type") or ""),
+                    actor=actor,
+                ))
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except Exception:
+                n = 0
+            if n <= 0:
+                raise WorkbenchError("empty upload body", 400)
+            if n > 20 * 1024 * 1024:
+                raise WorkbenchError("upload exceeds 20 MB limit", 413)
+            raw_bytes = self.rfile.read(n)
+            fname = unquote(self.headers.get("X-File-Name") or "upload.bin")
+            return self._json(201, core.save_upload(
+                filename=fname,
+                content_bytes=raw_bytes,
+                content_type=self.headers.get("Content-Type") or "",
+                actor=actor,
+            ))
         body = self._read_json()
         actor = self._actor(body)
         if segs == ["api", "fs", "pick-dir"]:
@@ -713,6 +750,8 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.delete_project_memory_page(segs[2], segs[5], actor=actor))
         if len(segs) == 3 and segs[0] == "api" and segs[1] == "contracts":
             return self._json(200, core.delete_contract(segs[2], actor=actor))
+        if len(segs) == 3 and segs[0] == "api" and segs[1] == "uploads":
+            return self._json(200, core.delete_upload(segs[2], actor=actor))
         if len(segs) == 3 and segs[0] == "api" and segs[1] == "agents":
             return self._json(200, core.delete_agent(segs[2], actor=actor))
         raise WorkbenchError("not found: DELETE %s" % p.path, 404)

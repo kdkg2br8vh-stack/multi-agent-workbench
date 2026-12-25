@@ -115,6 +115,7 @@ const state = {
   memory: { projectId: null, pages: [], selectedSlug: null, selectedPage: null, log: [], lint: null, search: '', editMode: false, compiling: false, memoryDir: '' },
   storageStatus: null,
   analyticsOverview: null,
+  attachments: [],
   filter: 'all',
   search: '',
   selectedTaskId: null,
@@ -190,8 +191,10 @@ function saveHiddenPlans(){ try{ localStorage.setItem(HIDDEN_PLANS_KEY, JSON.str
 try{ const saved = JSON.parse(localStorage.getItem(HIDDEN_PLANS_KEY) || '[]'); if(Array.isArray(saved)) saved.forEach(id => hiddenPlans.add(String(id))); }catch(e){}
 function saveHiddenSummaries(){ try{ localStorage.setItem(HIDDEN_SUMMARIES_KEY, JSON.stringify(Array.from(hiddenSummaries))); }catch(e){} }
 try{ const saved = JSON.parse(localStorage.getItem(HIDDEN_SUMMARIES_KEY) || '[]'); if(Array.isArray(saved)) saved.forEach(id => hiddenSummaries.add(String(id))); }catch(e){}
-function pushUser(text, time){
-  state.chat.push({ role:'user', text, time: time || nowHM(), ts: Date.now() });
+function pushUser(text, time, attachments){
+  const rec = { role:'user', text, time: time || nowHM(), ts: Date.now() };
+  if(Array.isArray(attachments) && attachments.length) rec.attachments = attachments.slice();
+  state.chat.push(rec);
   saveChat();
 }
 function setPending(on){

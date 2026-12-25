@@ -212,9 +212,10 @@ const STATE_JS = (profile) => `(() => {
   const users = window.__wbPickAll(P.user_msg).els;
   const agents = window.__wbPickAll(P.agent_msg).els;
   const last = agents.length ? (agents[agents.length-1].innerText || "") : "";
-  const norm = last.replace(/\\s+/g, " ").trim();
-  return { userCount: users.length, agentCount: agents.length, lastLen: norm.length,
-           head: norm.slice(0, 40), tail: norm.slice(-40), full: norm.slice(0, 8000) };
+  const rawFull = last.replace(/\\r/g, "").trim();
+  const norm = rawFull.replace(/\\s+/g, " ").trim();
+  return { userCount: users.length, agentCount: agents.length, lastLen: rawFull.length,
+           head: norm.slice(0, 40), tail: norm.slice(-40), full: rawFull.slice(0, 120000) };
 })()`;
 
 function cursorOf(st) {
@@ -357,7 +358,7 @@ async function main() {
     }
     if (args.cmd === "poll") {
       const before = parseCursor(args.cursor);
-      const stable = Math.max(1, parseInt(q.stable_polls, 10) || 2);
+      const stable = Math.max(2, parseInt(q.stable_polls, 10) || 3);
       const waitMs = args.wait > 0 ? args.wait : 15000;
       const deadline = Date.now() + waitMs;
       let lastFull = "", stableCount = 0, lastState = null;

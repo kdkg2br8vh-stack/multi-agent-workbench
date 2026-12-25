@@ -340,41 +340,57 @@ async function main() {
         return;
       }
       const markers = [args.marker, args.anchor].filter((x) => x && String(x).trim());
-      const userItem = items.find((x) => x.idx > cur.idx && x.role === "user" && markers.some((mk) => x.text.includes(mk)));
-      let agentItem = null;
-      let matchedBy = null;
-      if (userItem) {
-        agentItem = items.find((x) => x.idx > userItem.idx && x.role === "agent");
-        if (!agentItem) {
-          process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "no_agent_reply_yet", root, user_idx: userItem.idx, maxIndex, target }) + "\n");
-          return;
+      const extractReply = (itemList) => {
+        const uItem = itemList.find((x) => x.idx > cur.idx && x.role === "user" && markers.some((mk) => x.text.includes(mk)));
+        if (uItem) {
+          const nextUser = itemList.find((x) => x.idx > uItem.idx && x.role === "user");
+          const upperIdx = nextUser ? nextUser.idx : Infinity;
+          const agents = itemList.filter((x) => x.idx > uItem.idx && x.idx < upperIdx && x.role === "agent" && x.text);
+          if (!agents.length) {
+            return { found: false, detail: "no_agent_reply_yet", userIdx: uItem.idx, agentIdx: -1, text: "", matchedBy: null };
+          }
+          const merged = agents.map((a) => a.text).join("\n\n").trim();
+          const mb = args.marker && uItem.text.includes(args.marker) ? "dispatch_marker" : "anchor";
+          return { found: true, userIdx: uItem.idx, agentIdx: agents[agents.length - 1].idx, text: merged, matchedBy: mb };
         }
-        matchedBy = args.marker && userItem.text.includes(args.marker) ? "dispatch_marker" : "anchor";
-      } else {
-        // Fallback: WorkBuddy virtual list may recycle the original dispatch user bubble
-        // or the user may have nudged with a manual follow-up; match the latest agent reply mentioning marker/anchor.
         const tidMatch = /\b(T-\d{8}-\d+)\b/.exec(String(args.marker || ""));
         const agentMarkers = [...markers];
         if (args.taskId && String(args.taskId).trim()) agentMarkers.push(String(args.taskId).trim());
         if (tidMatch) agentMarkers.push(tidMatch[1]);
-        const fallbackAgent = [...items].reverse().find((x) => x.idx > cur.idx && x.role === "agent" && agentMarkers.some((mk) => x.text.includes(mk)));
+        const fallbackAgent = [...itemList].reverse().find((x) => x.idx > cur.idx && x.role === "agent" && agentMarkers.some((mk) => x.text.includes(mk)));
         if (!fallbackAgent) {
-          process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "marker_not_found", root, maxIndex, target }) + "\n");
-          return;
+          return { found: false, detail: "marker_not_found", userIdx: -1, agentIdx: -1, text: "", matchedBy: null };
         }
-        agentItem = fallbackAgent;
-        matchedBy = "agent_marker_fallback";
+        return { found: true, userIdx: -1, agentIdx: fallbackAgent.idx, text: fallbackAgent.text, matchedBy: "agent_marker_fallback" };
+      };
+
+      const first = extractReply(items);
+      if (!first.found) {
+        process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: first.detail, root, user_idx: first.userIdx, maxIndex, target }) + "\n");
+        return;
       }
       const probe = await c.evalJs(PROBE_JS);
       const busy = !!(probe && probe.busy);
       if (busy) {
         process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "generating", root,
-          user_idx: userItem ? userItem.idx : -1, agent_idx: agentItem.idx, raw_reply: agentItem.text, target }) + "\n");
+          user_idx: first.userIdx, agent_idx: first.agentIdx, raw_reply: first.text, target }) + "\n");
+        return;
+      }
+      // 双拍稳定性防抖（间隔 600ms）：防止工具调用间隙短暂 busy=false 提前截断回复
+      await sleep(600);
+      const probe2 = await c.evalJs(PROBE_JS);
+      const it2 = await c.evalJs(ITEMS_JS);
+      const second = extractReply((it2 && it2.items) || []);
+      if ((probe2 && probe2.busy) || !second.found || second.text !== first.text) {
+        process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: (probe2 && probe2.busy) ? "generating" : "stabilizing", root,
+          user_idx: second.userIdx >= 0 ? second.userIdx : first.userIdx,
+          agent_idx: second.agentIdx >= 0 ? second.agentIdx : first.agentIdx,
+          raw_reply: second.text || first.text, target }) + "\n");
         return;
       }
       process.stdout.write(JSON.stringify({ ok: true, state: "done", root,
-        user_idx: userItem ? userItem.idx : -1, agent_idx: agentItem.idx, raw_reply: agentItem.text,
-        matched_by: matchedBy, finished_at: new Date().toISOString(), target }) + "\n");
+        user_idx: second.userIdx, agent_idx: second.agentIdx, raw_reply: second.text,
+        matched_by: second.matchedBy, finished_at: new Date().toISOString(), target }) + "\n");
       return;
     }
     process.stdout.write(JSON.stringify({ ok: false, error: "unknown cmd: " + args.cmd }) + "\n");

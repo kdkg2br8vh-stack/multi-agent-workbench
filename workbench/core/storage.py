@@ -777,3 +777,96 @@ class StorageMixin:
         if not res.get("ok"):
             raise WorkbenchError(res.get("error") or "DuckDB 查询失败", 400)
         return res
+
+    # ------------------------------------------------------------------ Uploads / Attachments
+    def _uploads_dir(self) -> Path:
+        p = self.data_dir / "uploads"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def save_upload(self, filename: str, content_bytes: bytes, content_type: str = "", actor: str = "user") -> dict:
+        if not isinstance(content_bytes, (bytes, bytearray)) or len(content_bytes) == 0:
+            raise WorkbenchError("上传文件内容不能为空", 400)
+        max_size = 20 * 1024 * 1024
+        if len(content_bytes) > max_size:
+            raise WorkbenchError("单个附件不能超过 20 MB", 413)
+        raw_name = os.path.basename(str(filename or "").replace("\\", "/"))
+        raw_name = re.sub(r"[\x00-\x1f\x7f]+", "", raw_name).strip()
+        if not raw_name:
+            raw_name = "upload.bin"
+        # Keep safe characters (Unicode letters/CJK, digits, dot, dash, underscore, space)
+        safe_name = re.sub(r"[^\w\u3400-\u9fff.\- ()]+", "_", raw_name).strip(" .")
+        if not safe_name:
+            safe_name = "upload.bin"
+        stem, ext_raw = os.path.splitext(safe_name)
+        if re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", stem):
+            safe_name = f"_{stem}{ext_raw}"
+        if len(safe_name) > 96:
+            stem, ext = os.path.splitext(safe_name)
+            safe_name = stem[: max(1, 96 - len(ext))] + ext
+        udir = self._uploads_dir()
+        max_total_bytes = 500 * 1024 * 1024
+        try:
+            used_bytes = sum(p.stat().st_size for p in udir.iterdir() if p.is_file())
+        except OSError:
+            used_bytes = 0
+        if used_bytes + len(content_bytes) > max_total_bytes:
+            raise WorkbenchError("附件目录总容量已达 500 MB 上限，请先清理旧附件", 413)
+        ts_tag = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        uid = uuid.uuid4().hex[:8]
+        stored_id = f"{ts_tag}-{uid}-{safe_name}"
+        target = udir / stored_id
+        target.write_bytes(bytes(content_bytes))
+        ext = os.path.splitext(safe_name)[1].lower()
+        ct = re.sub(r"[\x00-\x1f\x7f]+", "", str(content_type or "")).strip()
+        if not ct:
+            ct = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".gif": "image/gif",
+                ".webp": "image/webp",
+                ".bmp": "image/bmp",
+                ".pdf": "application/pdf",
+                ".json": "application/json",
+                ".md": "text/markdown; charset=utf-8",
+                ".txt": "text/plain; charset=utf-8",
+            }.get(ext, "application/octet-stream")
+        safe_raster_exts = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+        safe_raster_mimes = ("image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp")
+        ct_base = ct.split(";", 1)[0].strip().lower()
+        is_image = (ext in safe_raster_exts) or (ct_base in safe_raster_mimes and ext != ".svg")
+        meta = {
+            "id": stored_id,
+            "name": raw_name,
+            "size": len(content_bytes),
+            "content_type": ct,
+            "is_image": is_image,
+            "path": str(target.resolve()),
+            "url": "/api/uploads/" + urllib.parse.quote(stored_id, safe=""),
+            "sha256": hashlib.sha256(content_bytes).hexdigest(),
+            "created_at": now_iso(),
+        }
+        self.emit("upload.created", actor=actor, payload={"id": stored_id, "name": raw_name, "size": len(content_bytes), "is_image": is_image})
+        return meta
+
+    def get_upload_path(self, upload_id: str) -> Path:
+        uid = str(upload_id or "").strip()
+        if not uid or "/" in uid or "\\" in uid or ".." in uid:
+            raise WorkbenchError("invalid upload id", 400)
+        udir = self._uploads_dir().resolve()
+        target = (udir / uid).resolve()
+        try:
+            if os.path.commonpath([str(udir), str(target)]) != str(udir) or not target.is_file():
+                raise WorkbenchError("upload not found", 404)
+        except ValueError:
+            raise WorkbenchError("upload not found", 404)
+        return target
+
+    def delete_upload(self, upload_id: str, actor: str = "user") -> dict:
+        target = self.get_upload_path(upload_id)
+        try:
+            target.unlink()
+        except OSError as e:
+            raise WorkbenchError(f"delete upload failed: {e}", 500)
+        return {"ok": True, "id": upload_id}

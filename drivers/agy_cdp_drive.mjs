@@ -173,15 +173,22 @@ const READ_LAST_JS = `(() => {
   const hasTurnCards = !!lastAgentEl.querySelector('[data-testid="turn-cards-container"]');
   const rawText = (lastAgentEl.innerText || "").trim();
   const stillRunningText = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)(\\s|\\n|$)/i.test(rawText);
-  const hasActiveBgSpinner = !!lastAgentEl.querySelector('[aria-busy="true"], [data-status="running"], .animate-spin');
+  const hasActiveBgSpinner = !!(
+    lastAgentEl.querySelector('[aria-busy="true"], [data-status="running"], .animate-spin')
+    || document.querySelector('[data-testid="background-task-running"], [data-testid="running-tasks-indicator"]')
+  );
   const ptsText = pts.length > 0 ? pts.map((p) => p.innerText || "").join("\\n\\n").trim() : "";
   let cleanBody = "";
-  if (hasTurnCards && !stillRunningText) {
+  if (!ptsText && hasTurnCards && !stillRunningText) {
     const clone = lastAgentEl.cloneNode(true);
-    clone.querySelectorAll('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="agy-completion-time"], button').forEach((n) => n.remove());
-    cleanBody = (clone.innerText || "").replace(/^\\s*助手回复\\s*\\n?/, "").replace(/^\\s*用时\\s*[^\\n]+\\n?/, "").trim();
+    clone.querySelectorAll('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="agy-completion-time"], [data-testid="files-changed"], .sr-only, button').forEach((n) => n.remove());
+    cleanBody = (clone.innerText || "")
+      .replace(/^\\s*(Agent\\s+said|助手回复)\\s*\\n?/i, "")
+      .replace(/^\\s*用时\\s*[^\\n]+\\n?/, "")
+      .replace(/\\n?\\d+\\s+files?\\s+changed\\s*[+\\-\\d\\s]*$/i, "")
+      .trim();
   }
-  const reply = (cleanBody.length > ptsText.length ? cleanBody : ptsText).trim();
+  const reply = (ptsText || cleanBody).trim();
   const hasFinalText = (pts.length > 0 || hasTurnCards) && !stillRunningText && !hasActiveBgSpinner && reply.length > 0;
   const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
   return { agentCount: agentEls.length, userCount: userEls.length, hasFinalText, reply, rawHead: rawText.slice(0, 60) };
@@ -346,8 +353,17 @@ async function pollOnce(c, cursor) {
   const reply = (rd && rd.reply) || "";
   const hasFinalText = !!(rd && rd.hasFinalText);
   const isTransient = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)[.。…]*$/i.test(reply);
-  if (st.busy || !hasFinalText || !reply || isTransient) {
-    return { ok: true, status: "running", detail: st.busy ? "generating" : (!hasFinalText ? "waiting final response" : "transient"), counts: { user: userCount, agent: agentCount }, busy: !!st.busy, reply_head: (reply || (rd && rd.rawHead) || "").slice(0, 80) };
+  // 若指挥官先输出了一句“正在后台执行…完成后立即回报”的短过渡提示，说明后续还有真正最终回复，继续等待不提前截断
+  const isInterimProgress = reply.length < 180 && /(完成后(立即)?回报|马上回报|正在同步推送|正在后台|等待.*完成)/.test(reply);
+  if (st.busy || !hasFinalText || !reply || isTransient || isInterimProgress) {
+    return {
+      ok: true,
+      status: "running",
+      detail: st.busy ? "generating" : (isInterimProgress ? "waiting background task completion" : (!hasFinalText ? "waiting final response" : "transient")),
+      counts: { user: userCount, agent: agentCount },
+      busy: !!st.busy,
+      reply_head: (reply || (rd && rd.rawHead) || "").slice(0, 80)
+    };
   }
   return { ok: true, status: "done", reply, counts: { user: userCount, agent: agentCount }, busy: false,
            cursor_after: st.cursor, at: new Date().toISOString() };
@@ -407,13 +423,14 @@ async function main() {
             stableText = r.reply;
             stableHits = 1;
           }
-          if (stableHits >= 4) break;
+          const needHits = (stableText && stableText.length < 140) ? 8 : 5;
+          if (stableHits >= needHits) break;
         } else {
           stableText = null;
           stableHits = 0;
         }
         if (Date.now() >= deadline) break;
-        await sleep(500);
+        await sleep(600);
       } while (true);
       if (r.status === "running" && args.wait && Date.now() >= deadline) {
         r = { ...r, status: "timeout", detail: r.detail || "wait-timeout" };

@@ -30,7 +30,7 @@ def parse_receipt(raw: str) -> dict:
     if not blocks:
         return {
             "receipt_found": False,
-            "summary": raw.strip()[:4000],
+            "summary": raw.strip()[:16000],
             "evidence": [],
             "receipt": None,
             "fallback": True,
@@ -49,7 +49,7 @@ def parse_receipt(raw: str) -> dict:
             fields[k] = v.strip()
     artifacts = fields.get("artifacts") or fields.get("artifact") or ""
     evidence = [x.strip() for x in re.split(r"[,，;；\n]", artifacts) if x.strip()]
-    summary = fields.get("verify") or fields.get("summary") or fields.get("status") or raw.strip()[:4000]
+    summary = fields.get("verify") or fields.get("summary") or fields.get("status") or raw.strip()[:16000]
     return {
         "receipt_found": True,
         "summary": summary,

@@ -108,6 +108,20 @@ def _default_specs() -> dict[str, dict[str, Any]]:
             "bridge_port": 9224,
             "bridge_mode": "CDP 9224",
         },
+        "doubao-work": {
+            "id": "doubao-work",
+            "name": "豆包工作 · DoubaoWork",
+            "role": "executor",
+            "exe": _latest_version_exe(
+                [os.path.join(local_app, "DoubaoWork", "Application")],
+                "DoubaoWork.exe",
+            ),
+            "args": ["--remote-debugging-port=9225", "--remote-allow-origins=*"],
+            "process_name": "DoubaoWork.exe",
+            "bridge_url": "http://127.0.0.1:9225/json/version",
+            "bridge_port": 9225,
+            "bridge_mode": "CDP 9225",
+        },
     }
 
 

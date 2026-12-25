@@ -66,15 +66,140 @@ $('#modeSwitch').addEventListener('click', e => {
   if(m) applySendMode(m.dataset.mode);
 });
 
+function fmtUploadSize(n){
+  const v = Number(n || 0);
+  if(v < 1024) return v + ' B';
+  if(v < 1048576) return (v / 1024).toFixed(1) + ' KB';
+  return (v / 1048576).toFixed(2) + ' MB';
+}
+function safeUploadHref(url){
+  const u = String(url || '');
+  return u.startsWith('/api/uploads/') ? (API_BASE + u) : '#';
+}
+function renderAttachTray(){
+  const tray = $('#attachTray'); if(!tray) return;
+  const list = Array.isArray(state.attachments) ? state.attachments : [];
+  if(!list.length){ tray.style.display = 'none'; tray.innerHTML = ''; return; }
+  tray.style.display = 'flex';
+  tray.innerHTML = list.map((a, i) => {
+    const href = safeUploadHref(a.url);
+    const thumb = (a.is_image && href !== '#')
+      ? `<img class="attach-thumb" src="${esc(href)}" alt="${esc(a.name)}">`
+      : `<span class="attach-ico">📄</span>`;
+    return `<div class="attach-chip" title="${esc(a.path || a.name)}">
+      ${thumb}
+      <span class="attach-name">${esc(a.name)}</span>
+      <span class="attach-size">${esc(fmtUploadSize(a.size))}</span>
+      <button type="button" class="attach-del" onclick="removeComposerAttachment(${i})" title="移除附件">×</button>
+    </div>`;
+  }).join('');
+}
+window.removeComposerAttachment = async (idx) => {
+  const list = state.attachments || [];
+  const item = list[idx];
+  if(!item) return;
+  list.splice(idx, 1);
+  renderAttachTray();
+  if(item.id){
+    try{ await api('/api/uploads/' + encodeURIComponent(item.id), { method:'DELETE' }); }catch(e){}
+  }
+};
+async function uploadSingleFile(file){
+  if(!file) return null;
+  if(file.size > 20 * 1024 * 1024){
+    toast(`文件 ${file.name || '附件'} 超过 20 MB 上限`, 'err');
+    return null;
+  }
+  const fname = file.name || ('paste-' + Date.now() + ((file.type || '').includes('png') ? '.png' : '.bin'));
+  const resp = await fetch(API_BASE + '/api/uploads', {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(fname),
+    },
+    body: file,
+  });
+  const txt = await resp.text();
+  let data = {};
+  try{ data = JSON.parse(txt || '{}'); }catch(e){ data = { error: txt }; }
+  if(!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+window.uploadComposerFiles = async (fileList) => {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if(!files.length) return;
+  const btn = $('#attachBtn');
+  if(btn){ btn.disabled = true; btn.textContent = '上传中…'; }
+  let okCnt = 0;
+  try{
+    for(const f of files){
+      try{
+        const meta = await uploadSingleFile(f);
+        if(meta){
+          state.attachments.push(meta);
+          okCnt++;
+          renderAttachTray();
+        }
+      }catch(e){
+        toast(`上传 ${f.name || '附件'} 失败：${e.message}`, 'err');
+      }
+    }
+    if(okCnt) toast(`已添加 ${okCnt} 个附件，发送时将自动附带本地路径`, 'ok');
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '📎 附件'; }
+    const inp = $('#attachFileInput'); if(inp) inp.value = '';
+  }
+};
+if($('#attachBtn') && $('#attachFileInput')){
+  $('#attachBtn').onclick = () => $('#attachFileInput').click();
+  $('#attachFileInput').addEventListener('change', e => {
+    if(e.target && e.target.files && e.target.files.length) window.uploadComposerFiles(e.target.files);
+  });
+}
+if($('#goalInput')){
+  $('#goalInput').addEventListener('paste', e => {
+    const dt = e.clipboardData;
+    if(!dt || !dt.items) return;
+    const files = [];
+    for(const it of Array.from(dt.items)){
+      if(it.kind === 'file'){
+        const f = it.getAsFile();
+        if(f) files.push(f);
+      }
+    }
+    if(files.length){
+      e.preventDefault();
+      window.uploadComposerFiles(files);
+    }
+  });
+}
+if($('#composerDock')){
+  const dock = $('#composerDock');
+  let dragDepth = 0;
+  const hasFiles = e => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+  dock.addEventListener('dragenter', e => { if(!hasFiles(e)) return; e.preventDefault(); dragDepth++; dock.classList.add('drag-over'); });
+  dock.addEventListener('dragover', e => { if(!hasFiles(e)) return; e.preventDefault(); });
+  dock.addEventListener('dragleave', e => { if(!hasFiles(e)) return; e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1); if(!dragDepth) dock.classList.remove('drag-over'); });
+  dock.addEventListener('drop', e => {
+    if(!hasFiles(e)) return;
+    e.preventDefault(); dragDepth = 0; dock.classList.remove('drag-over');
+    if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){
+      window.uploadComposerFiles(e.dataTransfer.files);
+    }
+  });
+}
+
 $('#sendBtn').addEventListener('click', async () => {
-  const v = $('#goalInput').value.trim();
-  if(!v){ toast('先输入一句话'); return; }
+  const vRaw = $('#goalInput').value.trim();
+  const atts = (state.attachments || []).slice();
+  if(!vRaw && !atts.length){ toast('先输入一句话或添加附件'); return; }
   const b = state.board;
   if(!b){ toast('编排服务尚未连接'); return; }
   const active = b.active_coordinator;
   const ac = b.coordinator;
   const time = nowHM();
   const mode = state.sendMode;
+  const v = vRaw || (mode === 'chat' ? '请查看我上传的附件并处理' : '请结合我上传的附件制定执行方案');
 
   if(mode === 'chat'){
     if(active === 'manual'){
@@ -83,34 +208,41 @@ $('#sendBtn').addEventListener('click', async () => {
     }
     if(!ac || !ac.enabled){ toast('当前外部指挥官未启用（enabled=false），请先在协调者配置中启用'); return; }
     if(!ac.health || !ac.health.ok){ toast('当前外部指挥官探活失败：' + ((ac.health && ac.health.detail) || '不可用')); return; }
-    pushUser(v, time);
+    pushUser(v, time, atts);
+    state.attachments = []; renderAttachTray();
     renderMsgs();
     const box = $('#msgs'); box.scrollTop = box.scrollHeight;
     $('#sendBtn').disabled = true; setPending(true);
     try{
-      const res = await api('/api/chat', { method:'POST', body:{ message: v }});
+      const res = await api('/api/chat', { method:'POST', body:{ message: v, attachments: atts }});
       $('#goalInput').value = '';
       pushBot(res.reply, res.coordinator_name || active);
       toast(`对话已回复（${(res.reply || '').length} 字，未建卡入队）`);
-    }catch(e){ toast('对话失败：' + e.message); }
+    }catch(e){
+      if(atts.length && !state.attachments.length){ state.attachments = atts; renderAttachTray(); }
+      toast('对话失败：' + e.message);
+    }
     finally{ $('#sendBtn').disabled = false; setPending(false); }
     return;
   }
 
   if(active === 'manual'){
-    pushUser(v, time);
+    pushUser(v, time, atts);
+    state.attachments = []; renderAttachTray();
     renderMsgs();
     const box = $('#msgs'); box.scrollTop = box.scrollHeight;
     const title = v.length > 40 ? v.slice(0, 40) + '…' : v;
+    const attLines = atts.length ? ('\n附件路径：\n' + atts.map(a => '- ' + (a.path || a.name)).join('\n')) : '';
     $('#sendBtn').disabled = true; setPending(true);
     try{
       const res = await api('/api/plans/request', { method:'POST', body:{
         goal: v,
+        attachments: atts,
         project_id: activeProjectForCreate(),
         summary: `手动草案：已把目标「${v.slice(0, 30)}${v.length > 30 ? '…' : ''}」拆为 1 条待确认任务，请操作员勾选、改派后确认派发。`,
         tasks: [{
           temp_id: 't1', title,
-          brief: `按操作员目标执行：${v}\n完成后请贴回结构化回执与证据路径。`,
+          brief: `按操作员目标执行：${v}${attLines}\n完成后请贴回结构化回执与证据路径。`,
           acceptance: ['产物文件落盘且非空', '回执包含验证命令输出'],
           assignee: '', deps: [], priority: 0
         }]
@@ -118,17 +250,21 @@ $('#sendBtn').addEventListener('click', async () => {
       $('#goalInput').value = '';
       toast(`已由手动模式生成草案 ${res.id}，请勾选/改派后确认派发`);
       await refresh();
-    }catch(e){ toast('生成草案失败：' + e.message); }
+    }catch(e){
+      if(atts.length && !state.attachments.length){ state.attachments = atts; renderAttachTray(); }
+      toast('生成草案失败：' + e.message);
+    }
     finally{ $('#sendBtn').disabled = false; setPending(false); }
     return;
   }
   if(!ac || !ac.enabled){ toast('当前外部指挥官未启用（enabled=false），请先在协调者配置中启用'); return; }
   if(!ac.health || !ac.health.ok){ toast('当前外部指挥官探活失败：' + ((ac.health && ac.health.detail) || '不可用')); return; }
-  pushUser(v, time);
+  pushUser(v, time, atts);
+  state.attachments = []; renderAttachTray();
   renderMsgs();
   $('#sendBtn').disabled = true; setPending(true);
   try{
-    const res = await api('/api/plans/request', { method:'POST', body:{ goal: v, project_id: activeProjectForCreate() }});
+    const res = await api('/api/plans/request', { method:'POST', body:{ goal: v, attachments: atts, project_id: activeProjectForCreate() }});
     $('#goalInput').value = '';
     if(res && res.state === 'plain_reply'){
       pushBot(res.reply, res.coordinator_name || active);
@@ -137,7 +273,10 @@ $('#sendBtn').addEventListener('click', async () => {
       toast(`已由 ${ac.name} 返回方案 ${res.id}（状态：${res.state}）`);
     }
     await refresh();
-  }catch(e){ toast('生成方案失败：' + e.message); }
+  }catch(e){
+    if(atts.length && !state.attachments.length){ state.attachments = atts; renderAttachTray(); }
+    toast('生成方案失败：' + e.message);
+  }
   finally{ $('#sendBtn').disabled = false; setPending(false); }
 });
 

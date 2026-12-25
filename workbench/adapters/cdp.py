@@ -212,6 +212,18 @@ _MIDSTREAM_TAIL_LINES = (
     "正在生成",
     "生成中...",
     "生成中…",
+    "运行命令",
+    "查看文件",
+    "搜索文件",
+    "编辑文件",
+    "工具调用中",
+    "正在调用工具",
+    "执行中",
+    "执行中...",
+    "执行中…",
+    "处理中",
+    "处理中...",
+    "处理中…",
 )
 
 
@@ -614,10 +626,12 @@ class GenericCdpAdapter(AgentAdapter):
             return {"ok": False, "latency_ms": ms, "detail": r.get("error") or "probe failed",
                     "cdp": self.cdp_url, "implemented": True, "probe": r}
         matched = r.get("matched") or {}
-        ok = bool(matched.get("editor")) and bool(matched.get("sendBtn"))
+        quirks = (r.get("profile") or {}).get("quirks") or {}
+        send_optional = bool(quirks.get("send_via_enter"))
+        ok = bool(matched.get("editor")) and (send_optional or bool(matched.get("sendBtn")))
         detail = "ok (target=%s, editor=%s, send=%s, busy=%s)" % (
             str(r.get("sessionTitle") or r.get("profile", {}).get("target") or "?")[:60],
-            matched.get("editor"), matched.get("sendBtn"), r.get("busy"))
+            matched.get("editor"), matched.get("sendBtn") if not send_optional else "enter", r.get("busy"))
         return {"ok": ok, "latency_ms": ms, "detail": detail, "cdp": self.cdp_url,
                 "implemented": True, "matched": matched, "busy": bool(r.get("busy")),
                 "session_title": r.get("sessionTitle") or "", "probe": r}
