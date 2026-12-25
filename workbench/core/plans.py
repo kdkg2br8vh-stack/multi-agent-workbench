@@ -148,6 +148,28 @@ class PlansMixin:
         text = text.replace("\r", " ").replace("\n", " ")
         return text[:limit] + ("…" if len(text) > limit else "")
 
+    @staticmethod
+    def _task_artifacts(task: dict) -> list:
+        """提取最新一轮回执声明的去重产物路径（来自 result.evidence 或 receipt.artifacts）。"""
+        attempts = task.get("attempts") or []
+        if not attempts:
+            return []
+        res = attempts[-1].get("result") or {}
+        ev = res.get("evidence")
+        if isinstance(ev, list):
+            parts = [str(x or "").strip() for x in ev]
+        elif isinstance(ev, str) and ev.strip():
+            parts = [x.strip() for x in re.split(r"[,，;；\n]", ev)]
+        else:
+            rec = res.get("receipt") if isinstance(res.get("receipt"), dict) else {}
+            txt = str(rec.get("artifacts") or rec.get("artifact") or "")
+            parts = [x.strip() for x in re.split(r"[,，;；\n]", txt)]
+        out = []
+        for p in parts:
+            if p and p not in out:
+                out.append(p)
+        return out
+
     def _summarize_tasks(self, rows: list) -> list:
         """把任务行客观聚合成结构化明细（不臆造证据）。"""
         items = []
@@ -159,9 +181,11 @@ class PlansMixin:
                 "task_id": t["id"],
                 "title": t["title"],
                 "assignee": t["assignee"],
+                "status": t.get("status"),
                 "attempts": int(t.get("current_attempt") or 0),
                 "verifier": self._verifier_label(t),
                 "receipt_summary": self._receipt_digest(t),
+                "artifacts": self._task_artifacts(t),
                 "plan_id": t.get("plan_id"),
             })
         return items
@@ -171,30 +195,54 @@ class PlansMixin:
         lines = [
             "# 结项总结 · %s" % title,
             "",
-            "- 范围类型：%s" % ("方案" if scope_kind == "plan" else "批次"),
+            "- 范围类型：%s" % ("方案（同草案）" if scope_kind == "plan" else "批次"),
             "- 范围标识：%s" % scope_id,
             "- 生成时间：%s" % now_iso(),
             "- 完成任务数：%d" % len(items),
         ]
         for k, v in (extra or {}).items():
             lines.append("- %s：%s" % (k, v))
-        lines += ["", "| 任务 ID | 标题 | 执行者 | 轮次 | 验收方式 | 核心回执摘要 |",
-                  "| --- | --- | --- | --- | --- | --- |"]
+        lines += ["", "| 任务 ID | 标题 | 执行者 | 状态 | 轮次 | 验收状态/方式 | 核心回执摘要 |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
         for it in items:
-            lines.append("| %s | %s | %s | %s | %s | %s |" % (
+            lines.append("| %s | %s | %s | %s | %s | %s | %s |" % (
                 self._md_cell(it["task_id"]), self._md_cell(it["title"]),
                 self._md_cell(self._agent_name(it["assignee"]) if it.get("assignee") else "待分配"),
+                self._md_cell(it.get("status") or "done"),
                 self._md_cell(it["attempts"]), self._md_cell(it["verifier"]),
                 self._md_cell(it["receipt_summary"])))
+        lines += ["", "## 去重产物清单", ""]
+        merged_arts = []
+        for it in items:
+            for a in (it.get("artifacts") or []):
+                if a and a not in merged_arts:
+                    merged_arts.append(a)
+        if merged_arts:
+            lines.extend("- %s" % a for a in merged_arts)
+        else:
+            lines.append("- （本范围暂无回执声明的产物路径）")
         lines.append("")
         return "\n".join(lines)
 
+    def _ensure_summary_extra_columns(self):
+        """幂等补齐 updated_at / items_json 兼容列（不改动 storage.py，兼容既有库）。"""
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(summaries)").fetchall()}
+        if "updated_at" not in cols:
+            self.conn.execute("ALTER TABLE summaries ADD COLUMN updated_at TEXT")
+        if "items_json" not in cols:
+            self.conn.execute("ALTER TABLE summaries ADD COLUMN items_json TEXT NOT NULL DEFAULT '[]'")
+            self.conn.execute("UPDATE summaries SET items_json=tasks_json WHERE items_json IS NULL OR items_json='[]'")
+        self.conn.commit()
+
     def _summary_to_dict(self, row) -> dict:
+        r = dict(row)
+        tasks = json.loads(r.get("tasks_json") or "[]")
         return {
-            "id": row["id"], "scope_kind": row["scope_kind"], "scope_id": row["scope_id"],
-            "project_id": row.get("project_id") or DEFAULT_PROJECT_ID,
-            "title": row["title"], "markdown": row["markdown"],
-            "tasks": json.loads(row["tasks_json"] or "[]"), "created_at": row["created_at"],
+            "id": r["id"], "scope_kind": r["scope_kind"], "scope_id": r["scope_id"],
+            "project_id": r.get("project_id") or DEFAULT_PROJECT_ID,
+            "title": r["title"], "markdown": r["markdown"],
+            "tasks": tasks, "created_at": r["created_at"],
+            "updated_at": r.get("updated_at") or r["created_at"],
         }
 
     def list_summaries(self, project_id: str | None = None) -> list:
@@ -221,14 +269,16 @@ class PlansMixin:
 
     def _insert_summary(self, scope_kind: str, scope_id: str, items: list, title: str,
                         extra: dict | None = None, trigger_task_id: str | None = None,
-                        project_id: str = DEFAULT_PROJECT_ID):
+                        project_id: str = DEFAULT_PROJECT_ID, actor: str = "system"):
         """INSERT OR IGNORE 去重；返回 (summary_dict, created_bool)。"""
+        self._ensure_summary_extra_columns()
         sid = "SUM-" + uuid.uuid4().hex[:12]
         md = self._render_summary_markdown(scope_kind, scope_id, items, title, extra)
+        now = now_iso()
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO summaries(id,scope_kind,scope_id,project_id,title,markdown,tasks_json,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (sid, scope_kind, scope_id, project_id or DEFAULT_PROJECT_ID, title, md, _dumps(items), now_iso()),
+            "INSERT OR IGNORE INTO summaries(id,scope_kind,scope_id,project_id,title,markdown,tasks_json,items_json,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (sid, scope_kind, scope_id, project_id or DEFAULT_PROJECT_ID, title, md, _dumps(items), _dumps(items), now, now),
         )
         if cur.rowcount <= 0:
             return None, False
@@ -237,18 +287,92 @@ class PlansMixin:
             "SELECT * FROM summaries WHERE scope_kind=? AND scope_id=?", (scope_kind, scope_id)).fetchone()
         summary = self._summary_to_dict(dict(row))
         self.emit("plan.summarized", task_id=trigger_task_id,
-                  plan_id=(scope_id if scope_kind == "plan" else None), actor="system",
+                  plan_id=(scope_id if scope_kind == "plan" else None), actor=actor,
                   payload={"scope_kind": scope_kind, "scope_id": scope_id, "project_id": project_id or DEFAULT_PROJECT_ID,
                            "title": title, "task_count": len(items), "task_ids": [i["task_id"] for i in items]})
         return summary, True
 
+    def summarize_plan(self, plan_id: str, force: bool = False, actor: str = "user",
+                       trigger_task_id: str | None = None) -> dict:
+        """按需生成（或 force=True 强制重算更新）同草案结项总结。
+
+        - 按 (scope_kind='plan', scope_id=plan_id) 唯一去重；
+        - 幂等（force=False 且已存在）：直接返回 {"summary": 已有, "created": False}，不重写也不重复发 SSE；
+        - 首次生成：返回 {"summary": 新建, "created": True} 并推送 plan.summarized；
+        - 强制重算（force=True 且已存在）：更新 markdown / items_json(tasks_json) / updated_at，
+          返回 {"summary": 更新后, "created": False} 并推送 plan.summarized；
+        - 草案尚无任何任务：抛 WorkbenchError(409)；草案不存在：抛 WorkbenchError(404)。
+        """
+        pid = str(plan_id or "").strip()
+        with self.lock:
+            plan = self._plan_row(pid)
+            if not plan:
+                raise WorkbenchError("plan not found: %s" % pid, 404)
+            rows = self.conn.execute(
+                "SELECT * FROM tasks WHERE plan_id=? ORDER BY created_at ASC, id ASC", (pid,)
+            ).fetchall()
+            if not rows:
+                raise WorkbenchError("plan has no tasks to summarize: %s" % pid, 409)
+            existing = self.conn.execute(
+                "SELECT * FROM summaries WHERE scope_kind='plan' AND scope_id=?", (pid,)
+            ).fetchone()
+            if existing is not None and not force:
+                return {"summary": self._summary_to_dict(dict(existing)), "created": False}
+
+            items = self._summarize_tasks([dict(r) for r in rows])
+            statuses = [r["status"] for r in rows]
+            n_done = sum(1 for s in statuses if s == "done")
+            n_skip = sum(1 for s in statuses if s == "skipped")
+            n_cancel = sum(1 for s in statuses if s == "cancelled")
+            goal = str(plan.get("goal") or "").strip() or pid
+            goal_flat = " ".join(goal.split())
+            title = "同草案结项 · %s · %s" % (goal_flat, pid)
+            extra = {
+                "方案目标": goal_flat,
+                "草案原始 goal": goal_flat,
+                "任务完成统计": "done=%d / skipped=%d / cancelled=%d（终态合计 %d 项，子任务总数 %d）" % (
+                    n_done, n_skip, n_cancel, n_done + n_skip + n_cancel, len(statuses)),
+            }
+            proj_id = plan.get("project_id") or DEFAULT_PROJECT_ID
+
+            if existing is None:
+                s, created = self._insert_summary(
+                    "plan", pid, items, title, extra=extra,
+                    trigger_task_id=trigger_task_id, project_id=proj_id, actor=actor)
+                return {"summary": s, "created": bool(created)}
+
+            self._ensure_summary_extra_columns()
+            md = self._render_summary_markdown("plan", pid, items, title, extra)
+            now = now_iso()
+            self.conn.execute(
+                "UPDATE summaries SET title=?, markdown=?, tasks_json=?, items_json=?, updated_at=? "
+                "WHERE scope_kind='plan' AND scope_id=?",
+                (title, md, _dumps(items), _dumps(items), now, pid),
+            )
+            self.conn.commit()
+            row = self.conn.execute(
+                "SELECT * FROM summaries WHERE scope_kind='plan' AND scope_id=?", (pid,)
+            ).fetchone()
+            s = self._summary_to_dict(dict(row))
+            self.emit("plan.summarized", task_id=trigger_task_id, plan_id=pid, actor=actor,
+                      payload={"scope_kind": "plan", "scope_id": pid, "project_id": proj_id,
+                               "title": title, "task_count": len(items),
+                               "task_ids": [i["task_id"] for i in items], "forced": True})
+            return {"summary": s, "created": False}
+
     def _maybe_summarize(self, done_task_id: str):
-        """任务 done 后统一钩子：plan 全 done → plan 总结；无 plan_id 批次在本项目全清 → batch 总结。幂等。"""
+        """终态统一钩子：plan 全终态（done/skipped/cancelled 且 ≥1 done）→ plan 总结；无 plan_id 批次全清 → batch 总结。幂等。"""
         created_summary = None
         try:
             with self.lock:
                 t = self._task_row(done_task_id)
-                if not t or not _dep_satisfied(t["status"]):
+                if not t:
+                    return
+                plan_id = t.get("plan_id")
+                if plan_id:
+                    if t["status"] not in TERMINAL:
+                        return
+                elif not _dep_satisfied(t["status"]):
                     return
                 if t["status"] == "done":
                     try:
@@ -256,20 +380,16 @@ class PlansMixin:
                     except Exception:
                         pass
                 proj_id = t.get("project_id") or DEFAULT_PROJECT_ID
-                plan_id = t["plan_id"]
                 if plan_id:
                     rows = self.conn.execute(
                         "SELECT * FROM tasks WHERE plan_id=? ORDER BY created_at ASC, id ASC",
                         (plan_id,)).fetchall()
-                    if rows and all(_dep_satisfied(r["status"]) for r in rows):
-                        items = self._summarize_tasks([dict(r) for r in rows])
-                        plan = self._plan_row(plan_id) or {}
-                        extra = {"方案目标": plan["goal"]} if plan.get("goal") else None
-                        s, created = self._insert_summary("plan", str(plan_id), items,
-                                                          "方案结项 · %s" % plan_id, extra=extra,
-                                                          trigger_task_id=done_task_id, project_id=proj_id)
-                        if created and s:
-                            created_summary = s
+                    statuses = [r["status"] for r in rows]
+                    if rows and all(s in TERMINAL for s in statuses) and "done" in statuses:
+                        res = self.summarize_plan(plan_id, force=False, actor="system",
+                                                  trigger_task_id=done_task_id)
+                        if res.get("created") and res.get("summary"):
+                            created_summary = res["summary"]
                 else:
                     # 无 plan_id：该项目内无在途任务才聚合本项目本批新完成的任务
                     active = self.conn.execute(
@@ -749,8 +869,9 @@ class PlansMixin:
             raise WorkbenchError("coordinator returned invalid chat response", 502,
                                  {"coordinator_id": coord_id})
         reply = str(res.get("reply") or "")
-        self.emit("chat.reply", coordinator_id=coord_id, actor=actor,
-                  payload={"goal": text[:200], "reply_chars": len(reply), "reply_head": reply[:200]})
+        if not body.get("silent"):
+            self.emit("chat.reply", coordinator_id=coord_id, actor=actor,
+                      payload={"goal": text[:200], "reply_chars": len(reply), "reply_head": reply[:200]})
         return {"reply": reply, "coordinator_id": coord_id,
                 "coordinator_name": coord.get("name") or coord_id,
                 "thread_id": res.get("thread_id") or body.get("thread_id"),

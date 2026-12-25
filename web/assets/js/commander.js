@@ -167,6 +167,7 @@ function renderPlanCard(p){
     : (p.state === 'rejected' || p.state === 'invalid') ? 'plan rejected'
     : 'plan';
   const pickedCount = items.filter(it => isChecked(u, it)).length;
+  const planSumObj = p.state === 'approved' ? findPlanSummary(p.id) : null;
 
   let body = '';
   if(p.state === 'clarifying'){
@@ -200,6 +201,7 @@ function renderPlanCard(p){
       </div>`;
   } else {
     body = itemsHtml + `<div class="ops"><span class="by">${esc(planFootNote(p))}</span></div>`;
+    if(p.state === 'approved') body += renderPlanSummaryBar(p);
   }
 
   const canCollapse = (p.state === 'approved' || p.state === 'rejected');
@@ -217,6 +219,7 @@ function renderPlanCard(p){
         <div style="display:flex;align-items:center;gap:6px">
           <span class="by">指挥官：${esc(coordLabel(p.coordinator_id))}</span>
           <button class="btn small ghost" onclick="event.stopPropagation();loadPlanPreflight('${esc(p.id)}')" title="在右侧 Pre-Flight 预检器加载此方案的拓扑预演">预演预检</button>
+          ${p.state === 'approved' ? `<button class="btn small ghost plan-sum-top-btn" onclick="event.stopPropagation();onPlanSummaryTopAction('${esc(p.id)}', this)" title="${planSumObj ? '定位并展开同草案结项总结' : '为该已确认草案生成同草案结项总结'}">${planSumObj ? '✅ 同草案总结' : '📋 生成同草案总结'}</button>` : ''}
           ${canCollapse ? `<span class="plan-toggle">${collapsed ? '展开 ▾' : '收起 ▴'}</span>` : ''}
         </div>
       </div>
@@ -242,11 +245,64 @@ function cleanSummaryMd(src){
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
+function findPlanSummary(pid){
+  const list = (state.board && state.board.summaries) || [];
+  return list.find(s => s && s.scope_kind === 'plan' && String(s.scope_id) === String(pid)) || null;
+}
+function planTaskTermStats(p){
+  const tasks = (state.board && state.board.tasks) || [];
+  const byId = {};
+  tasks.forEach(t => { if(t && t.id != null) byId[String(t.id)] = t; });
+  const tm = p.task_map || {};
+  const ids = Object.keys(tm).map(k => tm[k]).filter(Boolean);
+  let term = 0;
+  ids.forEach(id => {
+    const t = byId[String(id)];
+    if(t && (t.status === 'done' || t.status === 'skipped' || t.status === 'cancelled')) term++;
+  });
+  const total = ids.length || (p.items || []).length;
+  return { term: ids.length ? term : 0, total: total, allTerminal: ids.length > 0 && term === ids.length };
+}
+function planGoalBrief(pid, markdown){
+  const plan = typeof getPlan === 'function' ? getPlan(pid) : null;
+  let goal = (plan && (plan.goal || plan.summary)) || '';
+  if(!goal && markdown){
+    const m = String(markdown).match(/^-\s*(?:草案原始 goal|方案目标)\s*[：:]\s*(.+)$/m);
+    if(m) goal = m[1].trim();
+  }
+  return String(goal || '').replace(/\s+/g, ' ').trim();
+}
+function renderPlanSummaryBar(p){
+  const pid = String(p.id || '');
+  const sum = findPlanSummary(pid);
+  if(sum){
+    const when = fmtDateTime(sum.updated_at || sum.created_at);
+    return `<div class="plan-sum-bar is-ready" id="plan-sum-bar-${esc(pid)}" onclick="locatePlanSummary('${esc(pid)}')" title="点击定位并展开同草案结项总结">
+      <span class="psb-label">✅ 已生成同草案总结</span>
+      <span class="psb-meta">${esc(String(sum.scope_id || pid))} · ${esc(when)}</span>
+      <span class="psb-spacer"></span>
+      <button class="btn small ghost" onclick="event.stopPropagation();locatePlanSummary('${esc(pid)}')">定位 / 展开</button>
+      <button class="btn small ghost" onclick="event.stopPropagation();refreshPlanSummary('${esc(pid)}', this)">↻ 刷新总结</button>
+    </div>`;
+  }
+  const st = planTaskTermStats(p);
+  const hint = st.allTerminal
+    ? '任务已全部终态（' + st.term + '/' + st.total + '），可生成结项总结'
+    : '尚未生成同草案总结（已终态 ' + st.term + '/' + st.total + '，也可预生成）';
+  return `<div class="plan-sum-bar is-pending" id="plan-sum-bar-${esc(pid)}">
+    <span class="psb-label">同草案总结</span>
+    <span class="psb-meta">${esc(hint)}</span>
+    <span class="psb-spacer"></span>
+    <button class="btn small primary" onclick="event.stopPropagation();generatePlanSummary('${esc(pid)}', this)">📋 生成同草案总结</button>
+  </div>`;
+}
 function renderSummaryCard(s){
   const tasks = s.tasks || [];
   const sid = String(s.id || '');
   const expanded = !!state.expandedSummaries[sid];
-  const scope = s.scope_kind === 'plan' ? '方案' : '批次';
+  const isPlan = s.scope_kind === 'plan';
+  const pid = String(s.scope_id || '');
+  const goalText = isPlan ? planGoalBrief(pid, s.markdown) : '';
   const when = fmtDateTime(s.created_at);
   const taskList = tasks.map(t => {
     const tid = String(t.task_id || '');
@@ -255,15 +311,27 @@ function renderSummaryCard(s){
       + `<span class="sid">${esc(tid)}</span><span class="stt">${esc(t.title || '')}</span></span>`;
   }).join('');
   const md = mdRender(cleanSummaryMd(s.markdown || ''));
+  const badge = isPlan
+    ? `<span class="pill blue sum-kind-badge">同草案结项总结</span><span class="sum-scope-ref">草案 ${esc(pid)}</span>`
+    : `<span class="pill green sum-kind-badge">批次总结</span><span class="sum-scope-ref">批次 ${esc(pid.slice(0, 24))}</span>`;
+  const refreshBtn = isPlan
+    ? `<button class="btn small ghost sum-refresh-btn" onclick="event.stopPropagation();refreshPlanSummary('${esc(pid)}', this)" title="强制重新聚合该草案任务结果并刷新总结">↻ 刷新总结</button>`
+    : '';
   return `
-    <div class="summary-card ${expanded ? 'expanded' : 'collapsed'}">
+    <div class="summary-card ${isPlan ? 'is-plan-summary' : 'is-batch-summary'} ${expanded ? 'expanded' : 'collapsed'}" id="sum-card-${esc(sid)}">
       <div class="summary-top collapsible" onclick="toggleSummaryExpand('${esc(sid)}')" title="${expanded ? '点击折叠战报' : '点击展开战报详情'}">
-        <div style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap;overflow:hidden">
-          <b>✦ 结项总结</b>
-          <span class="pill green">${esc(scope)} · ${esc(String(s.scope_id || '').slice(0, 24))}</span>
-          <span class="summary-line">${esc(s.title || '')}${s.title ? ' · ' : ''}${tasks.length} 项任务 · ${esc(when)}</span>
+        <div class="summary-head-box">
+          <div class="summary-head-line">
+            <b>✦ 结项总结</b>
+            ${badge}
+            <span class="summary-line">${tasks.length} 项任务 · ${esc(when)}</span>
+          </div>
+          ${isPlan ? `<div class="sum-plan-goal" title="${esc(goalText)}">草案目标：${esc(goalText || '—')}</div>` : ''}
         </div>
-        <span class="plan-toggle">${expanded ? '收起 ▴' : '展开 ▾'}</span>
+        <div class="summary-top-right">
+          ${refreshBtn}
+          <span class="plan-toggle">${expanded ? '收起 ▴' : '展开 ▾'}</span>
+        </div>
       </div>
       ${expanded ? `<div class="summary-body">
         <div class="md">${md}</div>
@@ -271,11 +339,88 @@ function renderSummaryCard(s){
         <div class="summary-ops">
           <button class="btn small ghost" onclick="copySummary('${esc(sid)}')">复制战报</button>
           <button class="btn small ghost" onclick="pushSummaryNow('${esc(sid)}')">推送战报</button>
+          ${isPlan ? `<button class="btn small ghost" onclick="refreshPlanSummary('${esc(pid)}', this)">↻ 刷新总结</button>` : ''}
           <span class="by">${esc(s.title || '')} · ${tasks.length} 项任务</span>
         </div>
       </div>` : ''}
     </div>`;
 }
+function flashSummaryCard(sid){
+  const el = document.getElementById('sum-card-' + sid);
+  if(!el) return;
+  el.scrollIntoView({ behavior:'smooth', block:'center' });
+  el.classList.remove('sum-flash');
+  void el.offsetWidth;
+  el.classList.add('sum-flash');
+  setTimeout(() => el.classList.remove('sum-flash'), 2000);
+}
+window.locatePlanSummary = async (pid) => {
+  let sum = findPlanSummary(pid);
+  if(!sum){
+    try{ await refresh({ fresh:true }); }catch(e){}
+    sum = findPlanSummary(pid);
+  }
+  if(!sum){
+    try{
+      const res = await api('/api/summaries');
+      const list = (res && res.summaries) || [];
+      sum = list.find(s => s && s.scope_kind === 'plan' && String(s.scope_id) === String(pid)) || null;
+      if(sum && state.board && !(state.board.summaries || []).some(x => String(x.id) === String(sum.id))){
+        state.board.summaries = (state.board.summaries || []).concat([sum]);
+      }
+    }catch(e){}
+  }
+  if(!sum){ toast('该草案尚未生成同草案总结', 'err'); return; }
+  hiddenSummaries.delete(String(sum.id));
+  saveHiddenSummaries();
+  state.expandedSummaries[String(sum.id)] = true;
+  renderMsgs();
+  flashSummaryCard(String(sum.id));
+};
+window.generatePlanSummary = async (pid, btn) => {
+  if(btn && btn.disabled) return;
+  if(btn){ btn.disabled = true; btn.dataset.prevText = btn.textContent; btn.textContent = '生成中…'; }
+  try{
+    const res = await api(`/api/plans/${encodeURIComponent(pid)}/summarize`, { method:'POST', body:{} });
+    await refresh({ fresh:true });
+    const sum = findPlanSummary(pid);
+    if(sum){
+      hiddenSummaries.delete(String(sum.id));
+      saveHiddenSummaries();
+      state.expandedSummaries[String(sum.id)] = true;
+    }
+    renderMsgs();
+    toast(res && res.created === false ? '该草案已有总结，已为你定位展示' : '✅ 已生成同草案结项总结', 'ok');
+    if(sum) flashSummaryCard(String(sum.id));
+  }catch(e){
+    if(btn && btn.isConnected){ btn.disabled = false; btn.textContent = btn.dataset.prevText || '📋 生成同草案总结'; }
+    toast('生成同草案总结失败：' + e.message, 'err');
+  }
+};
+window.refreshPlanSummary = async (pid, btn) => {
+  if(btn && btn.disabled) return;
+  if(btn){ btn.disabled = true; btn.dataset.prevText = btn.textContent; btn.textContent = '刷新中…'; }
+  try{
+    await api(`/api/plans/${encodeURIComponent(pid)}/summarize`, { method:'POST', body:{ force:true } });
+    await refresh({ fresh:true });
+    const sum = findPlanSummary(pid);
+    if(sum){
+      hiddenSummaries.delete(String(sum.id));
+      saveHiddenSummaries();
+      state.expandedSummaries[String(sum.id)] = true;
+    }
+    renderMsgs();
+    toast('↻ 同草案结项总结已刷新完成', 'ok');
+    if(sum) flashSummaryCard(String(sum.id));
+  }catch(e){
+    if(btn && btn.isConnected){ btn.disabled = false; btn.textContent = btn.dataset.prevText || '↻ 刷新总结'; }
+    toast('刷新同草案总结失败：' + e.message, 'err');
+  }
+};
+window.onPlanSummaryTopAction = (pid, btn) => {
+  if(findPlanSummary(pid)) return window.locatePlanSummary(pid);
+  return window.generatePlanSummary(pid, btn);
+};
 window.toggleSummaryExpand = (sid) => {
   state.expandedSummaries[sid] = !state.expandedSummaries[sid];
   renderMsgs();

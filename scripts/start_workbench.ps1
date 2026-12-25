@@ -8,7 +8,7 @@ Write-Host '============================================================' -Foreg
 Write-Host ''
 
 $logDir  = 'D:\woek\系统数据区\多agent工作台\logs'
-$wbDir   = '$(Split-Path -Parent $PSScriptRoot)'
+$wbDir   = Split-Path -Parent $PSScriptRoot
 $dojoDir = 'D:\woek\产物区\外部仓库\ag-ui\apps\dojo'
 $nextBin = 'D:\woek\产物区\外部仓库\ag-ui\apps\dojo\node_modules\next\dist\bin\next'
 $py      = 'C:\Users\Administrator\.workbuddy-ai\binaries\python\versions\3.13.12\python.exe'

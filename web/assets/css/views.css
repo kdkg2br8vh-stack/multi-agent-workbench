@@ -26,8 +26,43 @@
   .summary-list .st:hover{border-color:var(--gold);color:var(--gold-hi);background:var(--gold-bg)}
   .summary-list .st .sid{font-family:var(--font-mono);color:var(--gold);font-weight:600}
   .summary-list .st .stt{color:var(--muted)}
-  .summary-ops{display:flex;gap:7px;margin-top:10px;align-items:center}
+  .summary-ops{display:flex;gap:7px;margin-top:10px;align-items:center;flex-wrap:wrap}
   .summary-ops .by{font-size:11px;color:var(--muted)}
+  /* 同草案结项总结 / 批次总结区分与一键生成（暗色默认 + 亮色变量自适应） */
+  .summary-card.is-plan-summary{border-color:var(--blue-bd)}
+  .summary-card.is-plan-summary .summary-top{background:linear-gradient(90deg, var(--blue-bg), transparent 88%);border-bottom-color:var(--blue-bd)}
+  .summary-card.is-plan-summary .summary-top b{color:var(--blue)}
+  .summary-head-box{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;overflow:hidden}
+  .summary-head-line{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap;overflow:hidden}
+  .summary-head-line .summary-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .sum-kind-badge{flex-shrink:0}
+  .pill.blue.sum-kind-badge{border-color:var(--blue-bd)}
+  .sum-scope-ref{font-family:var(--font-mono);font-size:11px;color:var(--text-2);flex-shrink:0}
+  .sum-plan-goal{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-left:2px}
+  .summary-top-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
+  .sum-refresh-btn{white-space:nowrap}
+  [data-theme="light"] .summary-card.is-plan-summary .summary-top b{color:var(--blue)}
+  [data-theme="light"] .sum-scope-ref{color:var(--text-2)}
+  .plan-sum-bar{
+    margin-top:10px;padding:8px 11px;border-radius:4px;display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+    border:1px solid var(--line);background:var(--surface-subtle);font-size:12px;
+  }
+  .plan-sum-bar.is-ready{border-color:var(--green-bd);background:linear-gradient(90deg, var(--green-bg), var(--surface-subtle));cursor:pointer}
+  .plan-sum-bar.is-ready:hover{border-color:var(--green)}
+  .plan-sum-bar.is-pending{border-style:dashed;border-color:var(--blue-bd)}
+  .plan-sum-bar .psb-label{font-weight:600;color:var(--text);white-space:nowrap}
+  .plan-sum-bar.is-ready .psb-label{color:var(--green)}
+  .plan-sum-bar .psb-meta{font-size:11.5px;color:var(--muted)}
+  .plan-sum-bar .psb-spacer{flex:1;min-width:8px}
+  .plan-sum-top-btn{white-space:nowrap;font-size:11px;padding:2px 8px}
+  [data-theme="light"] .plan-sum-bar.is-ready{background:linear-gradient(90deg, var(--green-bg), var(--surface-solid))}
+  [data-theme="light"] .plan-sum-bar.is-pending{background:var(--surface-subtle)}
+  .summary-card.sum-flash{animation:sumFlashRing 1.9s ease-out}
+  @keyframes sumFlashRing{
+    0%{box-shadow:0 0 0 0 var(--blue-bd)}
+    35%{box-shadow:0 0 0 4px var(--blue-bd)}
+    100%{box-shadow:0 0 0 0 transparent}
+  }
   .plan .pt.dep-err{border-color:var(--red-bd);background:var(--red-bg)}
   .plan .pt .r1{display:flex;gap:9px;align-items:center;font-size:12.5px}
   .plan .pt .r1 input[type=checkbox]{width:15px;height:15px;accent-color:var(--gold);cursor:pointer;margin:0}

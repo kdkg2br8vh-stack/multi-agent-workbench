@@ -572,8 +572,143 @@ def test_auto_summary():
     finally:
         srv.shutdown()
 
+    # ---- D) T-20261224-015：done+skipped 全终态自动生成、按需 summarize 幂等/force、无任务 409
+    d4, core4, mock4 = make_core()
+    try:
+        plan4 = core4.request_plan({"goal": "同草案自动总结目标", "tasks": [
+            {"temp_id": "t1", "title": "子任务甲", "acceptance": ["a"], "assignee": "agent-3"},
+            {"temp_id": "t2", "title": "子任务乙", "acceptance": ["a"], "assignee": "agent-3"},
+        ]})
+        conf4 = core4.confirm_plan(plan4["id"], {"selected": ["t1", "t2"]})
+        a4, b4 = conf4["tasks"]
+        # 先 skip t2（仍非全终态，不应自动生成），再完成 t1 → done+skipped 全终态自动生成
+        core4.recover_task(b4["id"], {"action": "skip_unblock", "note": "无需重复执行"})
+        assert core4.get_task(b4["id"])["status"] == "skipped"
+        assert core4.list_summaries() == [], "done+skipped 未齐前不应自动生成总结"
+        core4.tick()
+        mock4.set_reply(core4.get_task(a4["id"])["attempts"][0]["dispatch_id"],
+                        receipt_text(a4["id"], "D:/done_a.txt, D:/shared.txt", "验收通过 子任务甲"))
+        core4.tick()
+        core4.review_task(a4["id"], {"decision": "accept", "notes": "验收通过甲"})
+        sums4 = core4.list_summaries()
+        assert len(sums4) == 1, sums4
+        ps4 = sums4[0]
+        assert ps4["scope_kind"] == "plan" and ps4["scope_id"] == plan4["id"], ps4
+        assert "同草案自动总结目标" in ps4["title"] and plan4["id"] in ps4["title"], ps4["title"]
+        assert "done=1" in ps4["markdown"] and "skipped=1" in ps4["markdown"], ps4["markdown"]
+        assert "D:/done_a.txt" in ps4["markdown"] and "去重产物清单" in ps4["markdown"], ps4["markdown"]
+        assert ps4["markdown"].count("D:/done_a.txt") == 1, "去重产物清单不应重复列出同一路径"
+        assert {t["status"] for t in ps4["tasks"]} == {"done", "skipped"}, ps4["tasks"]
+        se4 = [e for e in core4.read_events_since(0) if e["kind"] == "plan.summarized"]
+        assert len(se4) == 1, se4
+
+        # HTTP 接口：幂等、force=true 刷新、未全终态按需生成、无任务 409
+        srv4 = build_server(core4, "127.0.0.1", 0)
+        base4 = "http://127.0.0.1:%d" % srv4.server_address[1]
+        threading.Thread(target=srv4.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+        def req4(method, path, body=None):
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            r = urllib.request.Request(base4 + path, data=data, method=method,
+                                       headers={"Content-Type": "application/json; charset=utf-8"} if data else {})
+            with urllib.request.urlopen(r, timeout=8) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+
+        try:
+            # 幂等返回：created=False 且内容不变
+            code, r_idem = req4("POST", "/api/plans/%s/summarize" % plan4["id"], {"force": False})
+            assert code == 200 and r_idem["created"] is False, r_idem
+            assert r_idem["summary"]["markdown"] == ps4["markdown"], "幂等不应改写已有总结"
+            assert len(core4.list_summaries()) == 1
+
+            # 未全终态已确认草案按需生成：首次 created=True
+            plan_on = core4.request_plan({"goal": "按需生成未全终态目标", "tasks": [
+                {"temp_id": "m1", "title": "按需子任务1", "acceptance": ["a"], "assignee": "agent-3"},
+                {"temp_id": "m2", "title": "按需子任务2", "acceptance": ["a"], "assignee": "agent-3"},
+            ]})
+            core4.confirm_plan(plan_on["id"], {"selected": ["m1", "m2"]})
+            code, r_new = req4("POST", "/api/plans/%s/summarize" % plan_on["id"])
+            assert code == 200 and r_new["created"] is True, r_new
+            prev_updated = r_new["summary"]["updated_at"]
+            md_before = r_new["summary"]["markdown"]
+
+            # force=true 强制重算：created=False，markdown 与 updated_at 刷新且保持唯一一行
+            time.sleep(0.03)
+            core4.conn.execute("UPDATE tasks SET title='按需子任务2-已改名' WHERE plan_id=? AND title='按需子任务2'",
+                               (plan_on["id"],))
+            core4.conn.commit()
+            code, r_force = req4("POST", "/api/plans/%s/summarize" % plan_on["id"], {"force": True})
+            assert code == 200 and r_force["created"] is False, r_force
+            assert r_force["summary"]["updated_at"] > prev_updated, (prev_updated, r_force["summary"]["updated_at"])
+            assert "按需子任务2-已改名" in r_force["summary"]["markdown"] and r_force["summary"]["markdown"] != md_before
+            with core4.lock:
+                cnt = core4.conn.execute(
+                    "SELECT COUNT(*) AS n FROM summaries WHERE scope_kind='plan' AND scope_id=?",
+                    (plan_on["id"],)).fetchone()["n"]
+                ijson = core4.conn.execute(
+                    "SELECT items_json FROM summaries WHERE scope_kind='plan' AND scope_id=?",
+                    (plan_on["id"],)).fetchone()["items_json"]
+            assert cnt == 1, "force 刷新不得新增重复行: %s" % cnt
+            assert "按需子任务2-已改名" in ijson, "items_json 应同步更新"
+
+            # 无任务草案（已建 plan 未 confirm 建卡）→ Core 抛 409 且 HTTP 返回 409
+            empty_plan = core4.request_plan({"goal": "空草案无任务", "tasks": [
+                {"temp_id": "e1", "title": "空子任务", "acceptance": ["a"], "assignee": "agent-3"},
+            ]})
+            try:
+                core4.summarize_plan(empty_plan["id"])
+                raise AssertionError("无任务草案应抛 WorkbenchError")
+            except WorkbenchError as e:
+                assert e.status == 409, e.status
+            try:
+                req4("POST", "/api/plans/%s/summarize" % empty_plan["id"], {"force": True})
+                raise AssertionError("无任务草案 HTTP 应返回 409")
+            except urllib.error.HTTPError as e:
+                assert e.code == 409, e.code
+                e.read()
+        finally:
+            srv4.shutdown()
+            srv4.server_close()
+    finally:
+        core4.close()
+
+    # ---- E) cancelled + done 全终态组合自动生成（cancel 最后收尾也触发）
+    d5, core5, mock5 = make_core()
+    try:
+        plan5 = core5.request_plan({"goal": "cancel终态组合目标", "tasks": [
+            {"temp_id": "c1", "title": "完成项", "acceptance": ["a"], "assignee": "agent-3"},
+            {"temp_id": "c2", "title": "取消项", "acceptance": ["a"], "assignee": "agent-3"},
+        ]})
+        conf5 = core5.confirm_plan(plan5["id"], {"selected": ["c1", "c2"]})
+        a5, b5 = conf5["tasks"]
+        core5.tick()
+        # 把 b5 恢复为 blocked/queued 以便取消（dispatching/running 不可直接 skip，这里直接通过状态恢复验证 cancel）
+        mock5.set_reply(core5.get_task(a5["id"])["attempts"][0]["dispatch_id"],
+                        receipt_text(a5["id"], "D:/cancel_mix.txt", "验收通过 完成项"))
+        core5.tick()
+        core5.review_task(a5["id"], {"decision": "accept", "notes": "验收通过"})
+        # b5 尚在 running：patch_task 的 cancel 允许非终态直接取消 → 全终态（done+cancelled）自动触发
+        srv5 = build_server(core5, "127.0.0.1", 0)
+        base5 = "http://127.0.0.1:%d" % srv5.server_address[1]
+        threading.Thread(target=srv5.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        try:
+            data = json.dumps({"action": "cancel"}).encode("utf-8")
+            rq = urllib.request.Request(base5 + "/api/tasks/%s" % b5["id"], data=data, method="PATCH",
+                                        headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(rq, timeout=5) as resp:
+                assert resp.status == 200
+            sums5 = core5.list_summaries()
+            assert len(sums5) == 1 and sums5[0]["scope_kind"] == "plan", sums5
+            assert "cancelled=1" in sums5[0]["markdown"] and "done=1" in sums5[0]["markdown"], sums5[0]["markdown"]
+        finally:
+            srv5.shutdown()
+            srv5.server_close()
+    finally:
+        core5.close()
+
     return ("plan 全 done→plan 总结(2 tasks)/幂等; 无 plan_id 全清→batch 总结(2 tasks)/幂等; "
-            "coordinator 自动 done→触发; SSE plan.summarized; board+GET /api/summaries 返回")
+            "coordinator 自动 done→触发; SSE plan.summarized; board+GET /api/summaries 返回; "
+            "T-015: done+skipped/cancelled 终态自动总结 + POST summarize 幂等/force/无任务 409 ok")
 
 def test_scheduler_pause_and_upstream_context():
     """T-20261222-009：全局暂停门控（settings/health/board 一致 + SSE + 持久化）与上游产物自动接力注入。"""

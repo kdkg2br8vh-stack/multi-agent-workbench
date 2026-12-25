@@ -19,6 +19,7 @@
     POST   /api/plans/{id}/clarify
     POST   /api/plans/{id}/confirm          ← 确认闸（依赖闭包强校验）
     POST   /api/plans/{id}/reject
+    POST   /api/plans/{id}/summarize        按需生成/强制刷新同草案结项总结 {"force": bool} -> {"summary":..., "created": bool}
     POST   /api/review/{task_id}            {decision: accept|reject, notes?}
     GET    /api/settings/review-mode        自动验收设置（mode / max_auto_retries，meta 持久化）
     PUT    /api/settings/review-mode        热更新自动验收设置
@@ -401,6 +402,9 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.reject_plan(segs[2], body, actor=actor))
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "plans" and segs[3] == "clarify":
             return self._json(200, core.clarify_plan(segs[2], body, actor=actor))
+        if len(segs) == 4 and segs[0] == "api" and segs[1] == "plans" and segs[3] == "summarize":
+            return self._json(200, core.summarize_plan(
+                segs[2], force=bool((body or {}).get("force", False)), actor=actor))
         if len(segs) == 3 and segs[0] == "api" and segs[1] == "review":
             return self._json(200, core.review_task(segs[2], body, actor=actor))
         if segs == ["api", "chat"]:
@@ -431,7 +435,13 @@ class WBHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         actor = self._actor(body)
         if len(segs) == 3 and segs[0] == "api" and segs[1] == "tasks":
-            return self._json(200, core.patch_task(segs[2], body, actor=actor))
+            res = core.patch_task(segs[2], body, actor=actor)
+            if isinstance(body, dict) and body.get("action") == "cancel":
+                try:
+                    core._maybe_summarize(segs[2])
+                except Exception:
+                    pass
+            return self._json(200, res)
         raise WorkbenchError("not found: PATCH %s" % p.path, 404)
 
     def _route_put(self):

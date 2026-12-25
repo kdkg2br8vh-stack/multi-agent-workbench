@@ -175,7 +175,7 @@ class MemoryBridgeMixin:
     def compile_project_memory(self, project_id: str, actor: str = "user") -> dict:
         pid, rd = self._project_root_dir(project_id)
         prompt = wb_memory.build_compile_prompt(rd)
-        chat_res = self.chat({"message": prompt}, actor=actor)
+        chat_res = self.chat({"message": prompt, "silent": True}, actor=actor)
         reply = str((chat_res or {}).get("reply") or "").strip()
         parsed = None
         m = re.search(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", reply)
