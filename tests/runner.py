@@ -49,6 +49,7 @@ from tests.test_server_http import (
     test_chat_and_agui_sse,
     test_http_api_sse,
 )
+from tests.test_storage_stack import test_storage_stack_fts_ltx_s3_duckdb
 
 TESTS = [
     ("legacy_agent_id_migration", test_legacy_agent_id_migration),
@@ -82,6 +83,7 @@ TESTS = [
     ("contract_verification_engine", test_contract_verification_engine),
     ("generic_cli_adapter", test_generic_cli_adapter),
     ("spec_first_contract_discipline", test_spec_first_contract_discipline),
+    ("storage_stack_fts_ltx_s3_duckdb", test_storage_stack_fts_ltx_s3_duckdb),
 ]
 
 

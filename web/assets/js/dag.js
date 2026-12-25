@@ -44,7 +44,7 @@ function switchView(view){
   if(view === 'commander'){ state.msgForceBottom = true; renderMsgs(); renderPreflight(); }
   if(view === 'fleet') renderLanes();
   if(view === 'locks') renderLocksView();
-  if(view === 'policies'){ renderContracts(); renderTemplates(); renderMaxConcurrent(); }
+  if(view === 'policies'){ renderContracts(); renderTemplates(); renderMaxConcurrent(); if(typeof renderStorageStack === 'function') renderStorageStack(); }
   if(view === 'memory') loadProjectMemory();
   try{ localStorage.setItem('wb_view_v4', view); }catch(e){}
 }

@@ -13,7 +13,21 @@ import threading
 import time
 
 from workbench.adapters.base import AgentAdapter, build_dispatch_text, now_iso, parse_receipt
-from workbench.config import DEFAULT_DATA_DIR
+from workbench.config import DEFAULT_DATA_DIR, resolve_node_exe
+
+
+def _decode_cli_bytes(raw: bytes | str | None) -> str:
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("gbk")
+        except Exception:
+            return raw.decode("utf-8", errors="replace")
 
 class GenericCliAdapter(AgentAdapter):
     """T-20261223-011：通用 CLI 执行者适配器（命令驱动）。
@@ -131,6 +145,14 @@ class GenericCliAdapter(AgentAdapter):
         e = dict(os.environ)
         for k, v in self.env.items():
             e[k] = str(v)
+        node_exe = resolve_node_exe()
+        if node_exe and os.path.isfile(node_exe):
+            node_dir = os.path.dirname(os.path.abspath(node_exe))
+            path_key = next((k for k in e if k.upper() == "PATH"), "PATH")
+            cur_path = e.get(path_key, "")
+            parts = [p.strip().rstrip("\\/").lower() for p in cur_path.split(os.pathsep) if p.strip()]
+            if node_dir.rstrip("\\/").lower() not in parts:
+                e[path_key] = node_dir + (os.pathsep + cur_path if cur_path else "")
         return e
 
     def _brief_path(self, task: dict) -> str:
@@ -219,7 +241,7 @@ class GenericCliAdapter(AgentAdapter):
         argv = [rc] + list(self.version_args)
         try:
             p = subprocess.run(
-                argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                argv, capture_output=True, text=False,
                 timeout=8, cwd=self.cwd or None, env=self._env_full(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -231,7 +253,9 @@ class GenericCliAdapter(AgentAdapter):
             return {"ok": False, "resolved_command": rc, "returncode": None,
                     "version_output": "", "latency_ms": int((time.time() - t0) * 1000),
                     "error": "spawn failed: %s" % e}
-        out = ((p.stdout or "") + (("\n" + p.stderr) if p.stderr else "")).strip()
+        out_s = _decode_cli_bytes(p.stdout)
+        err_s = _decode_cli_bytes(p.stderr)
+        out = (out_s + (("\n" + err_s) if err_s else "")).strip()
         return {"ok": p.returncode == 0, "resolved_command": rc, "returncode": p.returncode,
                 "version_output": out[:2000], "latency_ms": int((time.time() - t0) * 1000)}
 
@@ -302,7 +326,7 @@ class GenericCliAdapter(AgentAdapter):
                     full_argv,
                     stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, encoding="utf-8", errors="replace", bufsize=1,
+                    text=False, bufsize=0,
                     cwd=eff_cwd, env=eff_env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
@@ -314,7 +338,8 @@ class GenericCliAdapter(AgentAdapter):
 
                 def _pump(pipe, chunks, sname):
                     try:
-                        for ln in iter(pipe.readline, ""):
+                        for raw_ln in iter(pipe.readline, b""):
+                            ln = _decode_cli_bytes(raw_ln)
                             chunks.append(ln)
                             _append_log(sname, ln)
                     except Exception:
@@ -332,7 +357,7 @@ class GenericCliAdapter(AgentAdapter):
 
                 if stdin_text is not None and proc.stdin is not None:
                     try:
-                        proc.stdin.write(stdin_text)
+                        proc.stdin.write(stdin_text.encode("utf-8"))
                         proc.stdin.flush()
                     except Exception:
                         pass

@@ -113,6 +113,8 @@ const state = {
   activeProject: (() => { try{ return localStorage.getItem('wb_active_project_v1') || 'default'; }catch(e){ return 'default'; } })(),
   projectModal: { editing: null },
   memory: { projectId: null, pages: [], selectedSlug: null, selectedPage: null, log: [], lint: null, search: '', editMode: false, compiling: false, memoryDir: '' },
+  storageStatus: null,
+  analyticsOverview: null,
   filter: 'all',
   search: '',
   selectedTaskId: null,
@@ -409,7 +411,52 @@ function renderAll(){
     renderContracts();
     renderTemplates();
     renderMaxConcurrent();
+    if(typeof renderStorageStack === 'function') renderStorageStack();
   }
   if(state.selectedTaskId && !typing('#drawer')) renderDrawer();
 }
+
+window.pickLocalDir = async (inputId, title, fromInputClick) => {
+  const el = document.getElementById(inputId);
+  if(!el) return;
+  if(fromInputClick){
+    const until = Number(el.dataset.manualEditUntil || 0);
+    if(until && Date.now() < until) return;
+  }
+  if(state._pickingDir){
+    toast('目录选择窗口已打开，请先在系统弹窗中完成或取消', 'err');
+    return;
+  }
+  state._pickingDir = true;
+  const btn = document.getElementById(inputId + 'PickBtn');
+  const origTxt = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = '选择中…'; }
+  try{
+    const res = await api('/api/fs/pick-dir', {
+      method: 'POST',
+      body: { initial_dir: (el.value || '').trim(), title: title || '选择工作目录' }
+    });
+    if(res && res.path){
+      el.value = res.path;
+      delete el.dataset.manualEditUntil;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      toast('已选择目录：' + res.path, 'ok');
+    } else if(fromInputClick){
+      // 取消选择后允许直接手动输入/粘贴，失焦时恢复点击唤起
+      el.dataset.manualEditUntil = String(Date.now() + 15000);
+      if(!el._pickBlurBound){
+        el._pickBlurBound = true;
+        el.addEventListener('blur', () => { delete el.dataset.manualEditUntil; });
+      }
+      el.focus();
+    }
+  }catch(e){
+    toast('打开本地目录选择器失败：' + e.message, 'err');
+  }finally{
+    state._pickingDir = false;
+    if(btn){ btn.disabled = false; btn.textContent = origTxt || '📁 选择'; }
+  }
+};
+
 

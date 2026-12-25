@@ -358,6 +358,84 @@
               </div>
               <div class="panel-bd" id="contractList"></div>
             </div>
+
+            <div class="panel" id="storageStackPanel" style="grid-column:1/-1">
+              <div class="panel-hd">
+                <span class="hd-icon">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+                </span>
+                现代存储与分析栈（SQLite + FTS5 + LTX/Litestream + S3 + DuckDB）
+                <div class="ctr-toolbar" style="margin-left:auto">
+                  <button class="btn small primary" onclick="captureLtxSnapshot(false)">⚡ 采集 LTX 帧</button>
+                  <button class="btn small" onclick="verifyLtxPitr()">🛡 PITR 校验</button>
+                  <button class="btn small" onclick="exportParquetArchive()">📦 导出 Parquet</button>
+                  <button class="btn small" onclick="rebuildFtsIndex()">🔍 重建 FTS5</button>
+                  <button class="btn small" id="stLitestreamBtn" onclick="toggleLitestreamDaemon()">▶ 启动 Litestream</button>
+                  <button class="btn small" onclick="toggleS3ConfigBox()">☁ S3 配置</button>
+                  <button class="btn small" onclick="loadStorageStack(true)">↻ 刷新</button>
+                </div>
+              </div>
+              <div class="panel-bd policy-sec-box">
+                <div id="stStackBadges" class="st-badges"></div>
+
+                <div id="stS3Box" class="section-box" style="display:none">
+                  <div class="sec-t">
+                    <span>S3 对象存储与 Litestream 云同步配置（支持 R2 / OSS / COS / MinIO / AWS）</span>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button type="button" class="btn small" onclick="applyS3Preset('r2')">Cloudflare R2</button>
+                      <button type="button" class="btn small" onclick="applyS3Preset('oss')">阿里云 OSS</button>
+                      <button type="button" class="btn small" onclick="applyS3Preset('cos')">腾讯云 COS</button>
+                      <button type="button" class="btn small" onclick="applyS3Preset('minio')">本地 MinIO</button>
+                      <button type="button" class="btn small" onclick="applyS3Preset('aws')">AWS S3</button>
+                    </div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field"><label>Endpoint URL</label><input id="stS3Endpoint" placeholder="https://&lt;account&gt;.r2.cloudflarestorage.com 或 http://127.0.0.1:9000"></div>
+                    <div class="field"><label>Bucket 名称</label><input id="stS3Bucket" placeholder="例如 my-workbench-backup"></div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field"><label>Region</label><input id="stS3Region" placeholder="auto / us-east-1 / oss-cn-hangzhou"></div>
+                    <div class="field"><label>对象前缀 Prefix</label><input id="stS3Prefix" placeholder="multi-agent-workbench"></div>
+                  </div>
+                  <div class="field-row">
+                    <div class="field"><label>Access Key ID</label><input id="stS3Ak" placeholder="Access Key ID"></div>
+                    <div class="field"><label>Secret Access Key</label><input id="stS3Sk" type="password" placeholder="Secret Access Key"></div>
+                  </div>
+                  <input type="hidden" id="stS3Provider" value="s3">
+                  <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:4px">
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="stS3Enabled" style="width:auto"> 启用 S3 远端同步（LTX + Parquet）</label>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="stS3PathStyle" style="width:auto" checked> Path-Style 寻址（R2/MinIO 推荐）</label>
+                    <div style="margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                      <span id="stS3TestMsg" class="ctr-muted"></span>
+                      <button type="button" class="btn small" onclick="testStorageS3Config()">测试 S3 连接</button>
+                      <button type="button" class="btn small" id="stSyncS3Btn" onclick="syncLtxToS3()">推送待同步 LTX</button>
+                      <button type="button" class="btn small primary" onclick="saveStorageS3Config()">保存配置</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="section-box">
+                  <div class="sec-t"><span>DuckDB OLAP 实时分析看板</span><span class="pill purple">列式引擎 · 零拷贝</span></div>
+                  <div id="stAnalyticsBox"></div>
+                </div>
+
+                <div class="section-box">
+                  <div class="sec-t">
+                    <span>DuckDB 只读 SQL 控制台（可用表：tasks / attempts / plans / summaries / events）</span>
+                    <div style="display:flex;gap:5px;flex-wrap:wrap">
+                      <button type="button" class="btn small" onclick="fillDuckSqlPreset('agents')">按执行者统计</button>
+                      <button type="button" class="btn small" onclick="fillDuckSqlPreset('daily')">近 14 天趋势</button>
+                      <button type="button" class="btn small" onclick="fillDuckSqlPreset('contracts')">契约使用排行</button>
+                    </div>
+                  </div>
+                  <div class="st-sql-row">
+                    <input id="duckSqlInput" class="dock-input" placeholder="输入只读 SELECT 语句，例如 SELECT status, COUNT(*) FROM tasks GROUP BY status" onkeydown="if(event.key==='Enter') runDuckSqlQuery()">
+                    <button type="button" class="btn small primary" onclick="runDuckSqlQuery()">▶ 执行只读 SQL</button>
+                  </div>
+                  <div id="duckSqlResult" style="margin-top:8px"></div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -586,7 +664,12 @@
         <textarea id="agCliArgs" rows="3" spellcheck="false" placeholder="-p&#10;{prompt}"></textarea>
       </div>
       <div class="field-row">
-        <div class="field"><label>工作目录 cwd（可选）</label><input id="agCliCwd" placeholder="例如 /path/to/workspace"></div>
+        <div class="field"><label>工作目录 cwd（可选，点击选择本地目录）</label>
+          <div class="path-pick-row">
+            <input id="agCliCwd" class="path-pick-input" placeholder="点击选择本地目录，或手动输入路径" onclick="pickLocalDir('agCliCwd','选择 CLI 工作目录',true)">
+            <button type="button" class="btn small path-pick-btn" id="agCliCwdPickBtn" onclick="pickLocalDir('agCliCwd','选择 CLI 工作目录',false)" title="打开本机文件夹选择器">📁 选择</button>
+          </div>
+        </div>
         <div class="field"><label>超时 timeout_s（秒，默认 300）</label><input id="agCliTimeout" type="number" min="1" step="1" placeholder="300"></div>
       </div>
       <div class="field-row">
@@ -622,7 +705,12 @@
         <div class="field"><label>项目 ID（小写字母/数字/_-，创建后不可改）</label><input id="pjId" placeholder="例如 my-webapp"></div>
         <div class="field"><label>显示名称</label><input id="pjName" placeholder="例如 个人博客重构"></div>
       </div>
-      <div class="field"><label>工作区根目录 root_dir（CLI 自动绑定 cwd，相对路径锁按此归一）</label><input id="pjRootDir" placeholder="例如 D:/projects/my-webapp"></div>
+      <div class="field"><label>工作区根目录 root_dir（点击选择本地目录，CLI 自动绑定 cwd，相对路径锁按此归一）</label>
+        <div class="path-pick-row">
+          <input id="pjRootDir" class="path-pick-input" placeholder="点击选择本地目录，例如 D:\projects\my-webapp" onclick="pickLocalDir('pjRootDir','选择项目工作区根目录',true)">
+          <button type="button" class="btn small path-pick-btn" id="pjRootDirPickBtn" onclick="pickLocalDir('pjRootDir','选择项目工作区根目录',false)" title="打开本机文件夹选择器">📁 选择</button>
+        </div>
+      </div>
       <div class="field-row">
         <div class="field"><label>默认契约模板（可选）</label><select id="pjDefaultContract"></select></div>
         <div class="field"><label>项目环境变量 env（JSON 对象，可选）</label><input id="pjEnv" placeholder='{"NODE_ENV":"development"}'></div>
@@ -662,6 +750,7 @@
 <script defer src="/workbench/assets/js/sse.js"></script>
 <script defer src="/workbench/assets/js/projects.js"></script>
 <script defer src="/workbench/assets/js/memory.js"></script>
+<script defer src="/workbench/assets/js/storage.js"></script>
 <script defer src="/workbench/assets/js/main.js"></script>
 </body>
 </html>

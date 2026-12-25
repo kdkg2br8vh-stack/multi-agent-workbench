@@ -32,15 +32,18 @@ window.applyTemplate = (id) => {
   }
 };
 
-// ---------- Ctrl+K 命令面板 ----------
+// ---------- Ctrl+K 命令面板（命令 + SQLite FTS5 全文实时检索） ----------
 let cmdActiveList = [];
+let _ftsSearchTimer = null;
+let _ftsSearchSeq = 0;
 function cmdCommands(){
   const list = [
     { name: '切换视图 · 作战总览（神经突触 DAG）', run: () => switchView('dag') },
     { name: '切换视图 · 指挥官控制台与 Pre-Flight', run: () => switchView('commander') },
     { name: '切换视图 · 异构编队', run: () => switchView('fleet') },
     { name: '切换视图 · 路径锁矩阵与泳道时间线', run: () => switchView('locks') },
-    { name: '切换视图 · 策略与模板', run: () => switchView('policies') },
+    { name: '切换视图 · 策略、契约与存储分析栈（SQLite/FTS5/LTX/DuckDB）', run: () => switchView('policies') },
+    { name: '切换视图 · 项目记忆库（.wb-memory）', run: () => switchView('memory') },
     { name: '切换全局急停开关（暂停/恢复派发）', run: () => toggleSchedulerPause() },
     { name: '新建任务卡', run: () => $('#modalBg').classList.add('on') },
     { name: '接入新 Agent（CDP/MCP/CLI 多模）', run: () => window.openAgentModal() },
@@ -54,15 +57,18 @@ function cmdCommands(){
   });
   return list;
 }
-function renderCmdList(filter){
-  const q = String(filter || '').trim().toLowerCase();
-  const all = cmdCommands();
-  const list = all.filter(c => !q || c.name.toLowerCase().includes(q)).slice(0, 40);
+function _renderCmdItems(list){
   cmdActiveList = list;
   const el = $('#cmdList'); if(!el) return;
   el.innerHTML = list.length
-    ? list.map((c, i) => `<div class="cmd-item${i === 0 ? ' active' : ''}" data-i="${i}"><span>${esc(c.name)}</span><span class="kbd">Enter</span></div>`).join('')
-    : '<div class="cmd-item"><span>无匹配命令</span></div>';
+    ? list.map((c, i) => `<div class="cmd-item${i === 0 ? ' active' : ''}" data-i="${i}">
+        <div class="cmd-item-main">
+          <span>${c.badge ? `<span class="pill ${esc(c.badgeCls || 'gray')}" style="margin-right:6px">${esc(c.badge)}</span>` : ''}${esc(c.name)}</span>
+          ${c.sub ? `<div class="cmd-hit-sub">${esc(c.sub)}</div>` : ''}
+        </div>
+        <span class="kbd">Enter</span>
+      </div>`).join('')
+    : '<div class="cmd-item"><span>无匹配命令或 FTS5 文档</span></div>';
   el.querySelectorAll('.cmd-item').forEach(item => {
     item.onclick = () => {
       const c = cmdActiveList[Number(item.dataset.i)];
@@ -70,6 +76,43 @@ function renderCmdList(filter){
       if(c) c.run();
     };
   });
+}
+function _ftsHitToCmd(h){
+  const tMap = { task:['任务','blue'], plan:['草案','amber'], summary:['总结','green'], memory:['记忆','purple'] };
+  const [badge, badgeCls] = tMap[h.entity_type] || [h.entity_type, 'gray'];
+  return {
+    name: h.title || h.entity_id,
+    sub: h.snippet || '',
+    badge: 'FTS5 · ' + badge,
+    badgeCls,
+    run: () => {
+      if(h.entity_type === 'task'){ switchView('dag'); openDrawer(h.entity_id); }
+      else if(h.entity_type === 'memory'){ switchView('memory'); if(typeof selectMemoryPage === 'function') setTimeout(() => selectMemoryPage(h.entity_id), 150); }
+      else { switchView('commander'); }
+    }
+  };
+}
+function renderCmdList(filter){
+  const q = String(filter || '').trim();
+  const ql = q.toLowerCase();
+  const all = cmdCommands();
+  const base = all.filter(c => !ql || c.name.toLowerCase().includes(ql)).slice(0, q ? 12 : 40);
+  _renderCmdItems(base);
+  if(_ftsSearchTimer){ clearTimeout(_ftsSearchTimer); _ftsSearchTimer = null; }
+  if(!q) return;
+  const seq = ++_ftsSearchSeq;
+  _ftsSearchTimer = setTimeout(async () => {
+    try{
+      const pid = state.activeProject || 'all';
+      const res = await api(`/api/search?q=${encodeURIComponent(q)}&project_id=${encodeURIComponent(pid)}&limit=18`);
+      if(seq !== _ftsSearchSeq) return;
+      const hits = (res && Array.isArray(res.hits)) ? res.hits.map(_ftsHitToCmd) : [];
+      if(hits.length){
+        const merged = base.slice(0, 8).concat(hits);
+        _renderCmdItems(merged);
+      }
+    }catch(e){}
+  }, 150);
 }
 function openCmdPalette(){
   const m = $('#cmdModal'); if(!m) return;

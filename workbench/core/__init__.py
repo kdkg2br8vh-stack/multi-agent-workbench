@@ -118,6 +118,7 @@ from workbench.core.reviewer import ReviewerMixin
 from workbench.core.scheduler import SchedulerMixin
 from workbench.core.storage import StorageMixin
 from workbench.core.tasks import TasksMixin
+from workbench.storage import DuckDbAnalytics, FtsIndex, LtxManager
 
 
 class Core(
@@ -203,6 +204,19 @@ class Core(
             else:
                 self.adapters[aid] = self._build_adapter_for(d)
         self._init_coordinators()
+        self.fts = FtsIndex()
+        self.ltx = LtxManager(self.data_dir, self.db_path, now_iso)
+        self.analytics = DuckDbAnalytics(
+            self.db_path,
+            self.events_path,
+            lambda: self.ltx.get_config(mask_secrets=False).get("parquet_dir") or str(self.data_dir / "parquet"),
+            now_iso,
+        )
+        with self.lock:
+            self.fts.init_schema(self.conn)
+            self.rebuild_fts_index()
+        if self.ltx.get_config(mask_secrets=False).get("litestream_enabled"):
+            self.ltx.start_litestream()
 
     # ------------------------------------------------------------------ setup
     def _default_adapters(self) -> dict:

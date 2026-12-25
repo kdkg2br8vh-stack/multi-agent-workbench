@@ -198,6 +198,44 @@ class _CdpFilterProxy:
         self._srv = None
 
 
+_TRANSIENT_BANNER_PHRASES = (
+    "网络连接失败",
+    "持续检测网络状态中",
+    "系统将在检测网络恢复后自动重试",
+)
+_MIDSTREAM_TAIL_LINES = (
+    "思考中",
+    "思考中...",
+    "思考中…",
+    "深度思考中",
+    "正在思考",
+    "正在生成",
+    "生成中...",
+    "生成中…",
+)
+
+
+def _is_transient_network_banner(raw: str) -> bool:
+    s = (raw or "").strip()
+    if not s or len(s) > 320:
+        return False
+    return any(p in s for p in _TRANSIENT_BANNER_PHRASES)
+
+
+def _incomplete_reply_reason(raw: str) -> str | None:
+    """Return a wait reason if WorkBuddy/CDP captured a transient disconnect or mid-stream thinking state."""
+    if _is_transient_network_banner(raw):
+        return "transient_network_banner_waiting"
+    s = (raw or "").strip()
+    if not s:
+        return None
+    # Check standalone status lines near the tail (last 160 chars) to avoid false positives in prose
+    tail_lines = [ln.strip() for ln in s[-160:].splitlines() if ln.strip()]
+    if any(ln in _MIDSTREAM_TAIL_LINES for ln in tail_lines):
+        return "midstream_thinking_waiting"
+    return None
+
+
 class NiziAdapter(AgentAdapter):
     """Agent-1 · WorkBuddy（CDP 9223）真实适配器（阶段 D）。
 
@@ -450,6 +488,9 @@ class NiziAdapter(AgentAdapter):
         st = r.get("state")
         if st == "done":
             raw = r.get("raw_reply") or ""
+            wait_reason = _incomplete_reply_reason(raw)
+            if wait_reason:
+                return {"state": "running", "detail": wait_reason, "raw_reply": raw}
             p = parse_receipt(raw)
             return {
                 "state": "done", "summary": p["summary"], "raw_reply": raw,
@@ -651,6 +692,9 @@ class GenericCdpAdapter(AgentAdapter):
         st = r.get("state")
         if st == "done":
             raw = r.get("raw_reply") or ""
+            wait_reason = _incomplete_reply_reason(raw)
+            if wait_reason:
+                return {"state": "running", "detail": wait_reason, "raw_reply": raw}
             p = parse_receipt(raw)
             return {
                 "state": "done", "summary": p["summary"], "raw_reply": raw,

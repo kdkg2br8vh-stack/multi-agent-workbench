@@ -50,7 +50,9 @@ import gzip
 import json
 import os
 import queue
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -78,6 +80,147 @@ ALLOWED_ORIGINS = {
 WORKBENCH_HTML = str(WEB_DIR / "index.html")
 STATIC_MIME = {".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8", ".svg": "image/svg+xml", ".json": "application/json; charset=utf-8", ".png": "image/png"}
 _ASSET_CACHE: dict[str, tuple[tuple[int, int], bytes, bytes]] = {}
+_DIR_PICKER_LOCK = threading.Lock()
+
+
+def _resolve_picker_python() -> str:
+    exe = sys.executable or "python"
+    base = os.path.basename(exe).lower()
+    if base == "pythonw.exe":
+        sib = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(sib):
+            return sib
+    return exe
+
+
+def _pick_local_directory(initial_dir: str = "", title: str = "选择工作目录") -> dict:
+    """Invoke native OS folder chooser in an isolated child process (safe with ThreadingHTTPServer, no shell=True)."""
+    if not _DIR_PICKER_LOCK.acquire(blocking=False):
+        raise WorkbenchError("本地目录选择窗口已打开，请先完成或取消当前选择", 409)
+    tmp_path = ""
+    try:
+        init = str(initial_dir or "").strip()
+        if init:
+            init = os.path.expandvars(os.path.expanduser(init))
+            while init and not os.path.isdir(init):
+                parent = os.path.dirname(init)
+                if not parent or parent == init:
+                    init = ""
+                    break
+                init = parent
+        fd, tmp_path = tempfile.mkstemp(prefix="wb_pick_dir_", suffix=".json")
+        os.close(fd)
+        if os.name == "nt":
+            script = (
+                "import ctypes, json, os, sys\n"
+                "from ctypes import wintypes\n"
+                "out_file, init_dir, title = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+                "try:\n"
+                "    ctypes.windll.shcore.SetProcessDpiAwareness(1)\n"
+                "except Exception:\n"
+                "    pass\n"
+                "class GUID(ctypes.Structure):\n"
+                "    _fields_ = [('Data1', wintypes.DWORD), ('Data2', wintypes.WORD), ('Data3', wintypes.WORD), ('Data4', ctypes.c_ubyte * 8)]\n"
+                "ole32 = ctypes.windll.ole32\n"
+                "shell32 = ctypes.windll.shell32\n"
+                "ole32.CLSIDFromString.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(GUID)]\n"
+                "ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]\n"
+                "ole32.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]\n"
+                "ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]\n"
+                "shell32.SHCreateItemFromParsingName.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]\n"
+                "def _guid(s):\n"
+                "    g = GUID()\n"
+                "    hr = ole32.CLSIDFromString(s, ctypes.byref(g))\n"
+                "    if hr != 0: raise OSError(f'CLSIDFromString failed: {hr:#x}')\n"
+                "    return g\n"
+                "def _vtbl(ptr):\n"
+                "    return ctypes.cast(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents, ctypes.POINTER(ctypes.c_void_p))\n"
+                "def _vcall(obj, v, idx, restype, argtypes, *args):\n"
+                "    return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(v[idx])(obj, *args)\n"
+                "chosen = ''\n"
+                "ole32.CoInitializeEx(None, 0x2)\n"
+                "pfd = ctypes.c_void_p()\n"
+                "psi_init = ctypes.c_void_p()\n"
+                "psi_res = ctypes.c_void_p()\n"
+                "try:\n"
+                "    clsid_fod = _guid('{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}')\n"
+                "    iid_fod = _guid('{D57C7288-D4AD-4768-BE02-9D969532D960}')\n"
+                "    iid_si = _guid('{43826D1E-E718-42EE-BC55-A1E261C37BFE}')\n"
+                "    hr = ole32.CoCreateInstance(ctypes.byref(clsid_fod), None, 0x1, ctypes.byref(iid_fod), ctypes.byref(pfd))\n"
+                "    if hr != 0 or not pfd.value: raise OSError(f'CoCreateInstance failed: {hr:#x}')\n"
+                "    v = _vtbl(pfd)\n"
+                "    opts = wintypes.DWORD()\n"
+                "    _vcall(pfd, v, 10, ctypes.c_long, [ctypes.POINTER(wintypes.DWORD)], ctypes.byref(opts))\n"
+                "    _vcall(pfd, v, 9, ctypes.c_long, [wintypes.DWORD], opts.value | 0x20 | 0x40 | 0x800)\n"
+                "    _vcall(pfd, v, 17, ctypes.c_long, [wintypes.LPCWSTR], title or '选择工作目录')\n"
+                "    if init_dir and os.path.isdir(init_dir):\n"
+                "        if shell32.SHCreateItemFromParsingName(init_dir, None, ctypes.byref(iid_si), ctypes.byref(psi_init)) == 0 and psi_init.value:\n"
+                "            _vcall(pfd, v, 12, ctypes.c_long, [ctypes.c_void_p], psi_init)\n"
+                "    hr_show = _vcall(pfd, v, 3, ctypes.c_long, [wintypes.HWND], 0)\n"
+                "    if hr_show == 0:\n"
+                "        if _vcall(pfd, v, 20, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(psi_res)) == 0 and psi_res.value:\n"
+                "            sv = _vtbl(psi_res)\n"
+                "            pstr = ctypes.c_void_p()\n"
+                "            if _vcall(psi_res, sv, 5, ctypes.c_long, [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)], 0x80058000, ctypes.byref(pstr)) == 0 and pstr.value:\n"
+                "                chosen = os.path.normpath(ctypes.wstring_at(pstr.value))\n"
+                "                ole32.CoTaskMemFree(pstr)\n"
+                "finally:\n"
+                "    for ptr in (psi_res, psi_init, pfd):\n"
+                "        if ptr.value:\n"
+                "            try:\n"
+                "                _vcall(ptr, _vtbl(ptr), 2, wintypes.ULONG, [])\n"
+                "            except Exception:\n"
+                "                pass\n"
+                "    ole32.CoUninitialize()\n"
+                "with open(out_file, 'w', encoding='utf-8') as f:\n"
+                "    json.dump({'path': chosen}, f, ensure_ascii=False)\n"
+            )
+        else:
+            script = (
+                "import json, os, sys, tkinter as tk\n"
+                "from tkinter import filedialog\n"
+                "out_file, init_dir, title = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+                "root = tk.Tk()\n"
+                "root.withdraw()\n"
+                "kw = {'parent': root, 'title': title or '选择目录'}\n"
+                "if init_dir and os.path.isdir(init_dir):\n"
+                "    kw['initialdir'] = init_dir\n"
+                "chosen = filedialog.askdirectory(**kw) or ''\n"
+                "if chosen:\n"
+                "    chosen = os.path.normpath(chosen)\n"
+                "root.destroy()\n"
+                "with open(out_file, 'w', encoding='utf-8') as f:\n"
+                "    json.dump({'path': chosen}, f, ensure_ascii=False)\n"
+            )
+        kwargs = {
+            "capture_output": True,
+            "timeout": 180,
+            "check": False,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        proc = subprocess.run(
+            [_resolve_picker_python(), "-c", script, tmp_path, init, str(title or "选择工作目录")],
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+            raise WorkbenchError(f"打开本地目录选择器失败: {err or ('exit ' + str(proc.returncode))}", 500)
+        chosen = ""
+        if os.path.isfile(tmp_path):
+            with open(tmp_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            chosen = str((data or {}).get("path") or "").strip()
+        return {"ok": True, "path": chosen, "cancelled": not bool(chosen)}
+    except subprocess.TimeoutExpired:
+        raise WorkbenchError("等待目录选择超时", 408)
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        _DIR_PICKER_LOCK.release()
 
 
 class WBHTTPServer(ThreadingHTTPServer):
@@ -313,6 +456,43 @@ class WBHandler(BaseHTTPRequestHandler):
         if segs == ["api", "board"]:
             proj_q = str((q.get("project_id") or [""])[0]).strip() or None
             return self._json(200, core.board(fresh=fresh, project_id=proj_q))
+        if segs == ["api", "fs", "pick-dir"]:
+            client_ip = str((self.client_address or ("",))[0] or "")
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise WorkbenchError("仅允许本机回环地址调用本地目录选择器", 403)
+            return self._json(200, _pick_local_directory(
+                initial_dir=str((body or {}).get("initial_dir") or ""),
+                title=str((body or {}).get("title") or "选择工作目录"),
+            ))
+        if segs == ["api", "storage", "fts", "rebuild"]:
+            return self._json(200, core.rebuild_fts_index())
+        if segs == ["api", "storage", "ltx", "snapshot"]:
+            return self._json(200, core.capture_ltx_snapshot(
+                force_full=bool((body or {}).get("force_full", False)),
+                sync_s3=bool((body or {}).get("sync_s3", True)),
+                actor=actor,
+            ))
+        if segs == ["api", "storage", "ltx", "sync-s3"]:
+            return self._json(200, core.sync_ltx_to_s3(actor=actor))
+        if segs == ["api", "storage", "ltx", "verify-pitr"]:
+            tx = (body or {}).get("max_txid")
+            return self._json(200, core.verify_ltx_pitr(max_txid=int(tx) if tx is not None and str(tx).strip() else None))
+        if segs == ["api", "storage", "litestream"]:
+            return self._json(200, core.toggle_litestream(enabled=bool((body or {}).get("enabled", False)), actor=actor))
+        if segs == ["api", "storage", "s3", "test"]:
+            return self._json(200, core.test_storage_s3(body))
+        if segs == ["api", "analytics", "parquet"]:
+            return self._json(200, core.export_parquet_archive(
+                sync_s3=bool((body or {}).get("sync_s3", True)),
+                day_tag=str((body or {}).get("day_tag") or "").strip() or None,
+                actor=actor,
+            ))
+        if segs == ["api", "analytics", "query"]:
+            return self._json(200, core.run_analytics_query(
+                sql=str((body or {}).get("sql") or ""),
+                project_id=str((body or {}).get("project_id") or "").strip() or None,
+                max_rows=int((body or {}).get("max_rows") or 200),
+            ))
         if segs == ["api", "projects"]:
             return self._json(200, {"projects": core.list_projects()})
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "projects" and segs[3] == "memory":
@@ -360,6 +540,19 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.get_scheduler_state())
         if segs == ["api", "settings", "summary-push"]:
             return self._json(200, core.get_summary_push())
+        if segs == ["api", "search"]:
+            qstr = str((q.get("q") or [""])[0])
+            proj_q = str((q.get("project_id") or [""])[0]).strip() or None
+            types_raw = str((q.get("types") or [""])[0]).strip()
+            types = [t.strip() for t in types_raw.split(",") if t.strip()] if types_raw else None
+            lim_raw = str((q.get("limit") or ["25"])[0])
+            lim = int(lim_raw) if lim_raw.isdigit() else 25
+            return self._json(200, core.fts_search(qstr, project_id=proj_q, types=types, limit=lim))
+        if segs == ["api", "storage", "status"]:
+            return self._json(200, core.get_storage_status())
+        if segs == ["api", "analytics", "overview"]:
+            proj_q = str((q.get("project_id") or [""])[0]).strip() or None
+            return self._json(200, core.get_analytics_overview(project_id=proj_q))
         raise WorkbenchError("not found: GET %s" % p.path, 404)
 
     def _route_post(self):
@@ -367,6 +560,43 @@ class WBHandler(BaseHTTPRequestHandler):
         core = self.server.core
         body = self._read_json()
         actor = self._actor(body)
+        if segs == ["api", "fs", "pick-dir"]:
+            client_ip = str((self.client_address or ("",))[0] or "")
+            if client_ip not in ("127.0.0.1", "::1", "localhost"):
+                raise WorkbenchError("仅允许本机回环地址调用本地目录选择器", 403)
+            return self._json(200, _pick_local_directory(
+                initial_dir=str((body or {}).get("initial_dir") or ""),
+                title=str((body or {}).get("title") or "选择工作目录"),
+            ))
+        if segs == ["api", "storage", "fts", "rebuild"]:
+            return self._json(200, core.rebuild_fts_index())
+        if segs == ["api", "storage", "ltx", "snapshot"]:
+            return self._json(200, core.capture_ltx_snapshot(
+                force_full=bool((body or {}).get("force_full", False)),
+                sync_s3=bool((body or {}).get("sync_s3", True)),
+                actor=actor,
+            ))
+        if segs == ["api", "storage", "ltx", "sync-s3"]:
+            return self._json(200, core.sync_ltx_to_s3(actor=actor))
+        if segs == ["api", "storage", "ltx", "verify-pitr"]:
+            tx = (body or {}).get("max_txid")
+            return self._json(200, core.verify_ltx_pitr(max_txid=int(tx) if tx is not None and str(tx).strip() else None))
+        if segs == ["api", "storage", "litestream"]:
+            return self._json(200, core.toggle_litestream(enabled=bool((body or {}).get("enabled", False)), actor=actor))
+        if segs == ["api", "storage", "s3", "test"]:
+            return self._json(200, core.test_storage_s3(body))
+        if segs == ["api", "analytics", "parquet"]:
+            return self._json(200, core.export_parquet_archive(
+                sync_s3=bool((body or {}).get("sync_s3", True)),
+                day_tag=str((body or {}).get("day_tag") or "").strip() or None,
+                actor=actor,
+            ))
+        if segs == ["api", "analytics", "query"]:
+            return self._json(200, core.run_analytics_query(
+                sql=str((body or {}).get("sql") or ""),
+                project_id=str((body or {}).get("project_id") or "").strip() or None,
+                max_rows=int((body or {}).get("max_rows") or 200),
+            ))
         if segs == ["api", "projects"]:
             return self._json(201, core.create_project(body, actor=actor))
         if len(segs) == 5 and segs[0] == "api" and segs[1] == "projects" and segs[3] == "memory" and segs[4] == "pages":
@@ -468,6 +698,8 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.set_scheduler_settings(body, actor=actor))
         if segs == ["api", "settings", "summary-push"]:
             return self._json(200, core.set_summary_push(body, actor=actor))
+        if segs == ["api", "storage", "config"]:
+            return self._json(200, core.update_storage_config(body, actor=actor))
         raise WorkbenchError("not found: PUT %s" % p.path, 404)
 
     def _route_delete(self):

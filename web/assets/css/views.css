@@ -329,6 +329,10 @@
   .mode-badge.mb-builtin{color:var(--gold);border-color:var(--gold-bd);background:var(--gold-bg)}
   [data-theme="light"] .mode-badge.mb-builtin{color:var(--gold-deep)}
   .cli-preset-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:9px}
+  .path-pick-row{display:flex;gap:6px;align-items:stretch}
+  .path-pick-row .path-pick-input{flex:1;min-width:0;cursor:pointer}
+  .path-pick-row .path-pick-input:focus{cursor:text}
+  .path-pick-row .path-pick-btn{flex:none;white-space:nowrap;padding:0 10px}
   .cli-probe-kv{font-family:var(--font-mono);font-size:11px;line-height:1.7;color:var(--text-2);word-break:break-all}
   .cli-probe-out{margin-top:6px;padding:7px 9px;border:1px solid var(--line);border-radius:4px;background:var(--surface-subtle);white-space:pre-wrap;font-family:var(--font-mono);font-size:11px;line-height:1.6;max-height:180px;overflow:auto}
   .lane .lh .lane-acts{margin-left:auto;display:flex;gap:4px;align-items:center}

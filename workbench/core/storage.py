@@ -274,6 +274,11 @@ class StorageMixin:
         except Exception:
             pass
         try:
+            if getattr(self, "ltx", None):
+                self.ltx.stop_litestream()
+        except Exception:
+            pass
+        try:
             self._probe_pool.shutdown(wait=False)
         except Exception:
             pass
@@ -309,6 +314,10 @@ class StorageMixin:
                     q.put_nowait(ev2)
                 except Exception:
                     pass
+        try:
+            self._fts_sync_on_event(kind, task_id=task_id, plan_id=plan_id, payload=payload or {})
+        except Exception:
+            pass
         return ev2
 
     def event_seq(self) -> int:
@@ -544,3 +553,227 @@ class StorageMixin:
             else:
                 rows = self.conn.execute("SELECT * FROM plans ORDER BY created_at DESC, id DESC").fetchall()
             return [self._plan_to_dict(dict(r)) for r in rows]
+
+    # ------------------------------------------------------------------ Storage Stack (SQLite + FTS5 + LTX + S3 + DuckDB)
+    def _collect_all_memory_pages_for_fts(self) -> list[dict]:
+        out: list[dict] = []
+        for pid in list(getattr(self, "_project_order", []) or [DEFAULT_PROJECT_ID]):
+            proj = (getattr(self, "_project_defs", {}) or {}).get(pid) or {}
+            root_dir = proj.get("root_dir") or DEFAULT_PROJECT_ROOT
+            try:
+                idx = wb_memory.load_index(root_dir)
+                for p in idx.get("pages") or []:
+                    slug = str(p.get("slug") or "").strip()
+                    if not slug:
+                        continue
+                    content = ""
+                    try:
+                        full = wb_memory.get_page(root_dir, slug)
+                        content = str((full or {}).get("content") or "")
+                    except Exception:
+                        pass
+                    out.append(
+                        {
+                            "project_id": pid,
+                            "slug": slug,
+                            "title": p.get("title") or slug,
+                            "summary": p.get("summary") or "",
+                            "category": p.get("category") or "general",
+                            "tags": p.get("tags") or [],
+                            "pinned": bool(p.get("pinned")),
+                            "updated_at": p.get("updated_at") or "",
+                            "content": content,
+                        }
+                    )
+            except Exception:
+                continue
+        return out
+
+    def _fts_sync_on_event(self, kind: str, task_id=None, plan_id=None, payload: dict | None = None):
+        fts = getattr(self, "fts", None)
+        if not fts or not fts.available:
+            return
+        if kind in ("task.created", "task.updated", "task.done", "task.failed", "task.cancelled", "task.skipped", "review.done", "review.auto.accepted", "review.auto.rejected", "dispatch.reply", "receipt.manual") and task_id:
+            with self.lock:
+                r = self.conn.execute(
+                    "SELECT id, project_id, title, brief, acceptance, assignee, status, locks_json, updated_at FROM tasks WHERE id=?",
+                    (task_id,),
+                ).fetchone()
+                if not r:
+                    return
+                att_buf = []
+                for ar in self.conn.execute(
+                    "SELECT result, review FROM attempts WHERE task_id=? ORDER BY attempt_no DESC LIMIT 2",
+                    (task_id,),
+                ).fetchall():
+                    for col in ("result", "review"):
+                        raw = ar[col]
+                        if not raw:
+                            continue
+                        try:
+                            obj = json.loads(raw)
+                            if isinstance(obj, dict):
+                                txt = obj.get("summary") or obj.get("notes") or ""
+                                if txt:
+                                    att_buf.append(str(txt)[:3000])
+                        except Exception:
+                            pass
+                tags = " ".join(filter(None, [r["id"], r["assignee"] or "", r["status"] or "", r["locks_json"] or ""]))
+                fts.upsert_doc(
+                    self.conn,
+                    entity_type="task",
+                    entity_id=r["id"],
+                    project_id=r["project_id"] or DEFAULT_PROJECT_ID,
+                    title=f"{r['id']} {r['title'] or ''}",
+                    body="\n".join([r["brief"] or "", r["acceptance"] or ""] + att_buf),
+                    tags=tags,
+                    updated_at=r["updated_at"] or "",
+                    meta={"status": r["status"], "assignee": r["assignee"]},
+                )
+        elif kind in ("plan.proposed", "plan.confirmed", "plan.rejected", "plan.clarifying") and plan_id:
+            with self.lock:
+                r = self.conn.execute(
+                    "SELECT id, project_id, goal, summary, state, updated_at FROM plans WHERE id=?",
+                    (plan_id,),
+                ).fetchone()
+                if r:
+                    fts.upsert_doc(
+                        self.conn,
+                        entity_type="plan",
+                        entity_id=r["id"],
+                        project_id=r["project_id"] or DEFAULT_PROJECT_ID,
+                        title=f"{r['id']} {r['goal'] or ''}",
+                        body=r["summary"] or "",
+                        tags=f"{r['id']} {r['state'] or ''}",
+                        updated_at=r["updated_at"] or "",
+                        meta={"state": r["state"]},
+                    )
+        elif kind == "plan.summarized":
+            sid = (payload or {}).get("summary_id")
+            with self.lock:
+                if sid:
+                    rows = self.conn.execute(
+                        "SELECT id, project_id, scope_kind, scope_id, title, markdown, created_at FROM summaries WHERE id=?",
+                        (sid,),
+                    ).fetchall()
+                else:
+                    rows = self.conn.execute(
+                        "SELECT id, project_id, scope_kind, scope_id, title, markdown, created_at FROM summaries ORDER BY created_at DESC LIMIT 2"
+                    ).fetchall()
+                for r in rows:
+                    fts.upsert_doc(
+                        self.conn,
+                        entity_type="summary",
+                        entity_id=r["id"],
+                        project_id=r["project_id"] or DEFAULT_PROJECT_ID,
+                        title=r["title"] or r["id"],
+                        body=r["markdown"] or "",
+                        tags=f"{r['id']} {r['scope_kind'] or ''} {r['scope_id'] or ''}",
+                        updated_at=r["created_at"] or "",
+                        meta={"scope_kind": r["scope_kind"], "scope_id": r["scope_id"]},
+                    )
+        elif kind in ("memory.updated", "memory.compiled"):
+            self.rebuild_fts_index()
+
+    def rebuild_fts_index(self) -> dict:
+        with self.lock:
+            return self.fts.rebuild_all(
+                self.conn,
+                memory_pages_fn=self._collect_all_memory_pages_for_fts,
+                now_iso_fn=now_iso,
+            )
+
+    def fts_search(self, query: str, project_id: str | None = None, types: list[str] | None = None, limit: int = 25) -> dict:
+        with self.lock:
+            return self.fts.search(self.conn, query, project_id=project_id, types=types, limit=limit)
+
+    def get_storage_status(self) -> dict:
+        with self.lock:
+            wal_mode = ""
+            try:
+                r = self.conn.execute("PRAGMA journal_mode").fetchone()
+                wal_mode = str(r[0]) if r else ""
+            except Exception:
+                pass
+            fts_stats = self.fts.stats(self.conn)
+        db_size = self.db_path.stat().st_size if self.db_path.is_file() else 0
+        wal_path = Path(str(self.db_path) + "-wal")
+        wal_size = wal_path.stat().st_size if wal_path.is_file() else 0
+        return {
+            "ok": True,
+            "stack": "sqlite+ltx+fts5+s3+duckdb",
+            "sqlite": {
+                "version": sqlite3.sqlite_version,
+                "db_path": str(self.db_path),
+                "db_size_bytes": db_size,
+                "wal_size_bytes": wal_size,
+                "journal_mode": wal_mode,
+            },
+            "fts5": fts_stats,
+            "ltx": self.ltx.status(),
+            "analytics": {
+                "available": self.analytics.available,
+                "engine": "duckdb",
+                "version": self.analytics.version,
+                "parquet": self.analytics.list_parquet_archives(),
+            },
+            "config": self.ltx.get_config(mask_secrets=True),
+        }
+
+    def update_storage_config(self, body: dict, actor: str = "user") -> dict:
+        cfg = self.ltx.update_config(body or {})
+        self.emit("storage.config.updated", actor=actor, payload={"s3_enabled": bool((cfg.get("s3") or {}).get("enabled")), "litestream_enabled": bool(cfg.get("litestream_enabled"))})
+        return {"ok": True, "config": cfg, "status": self.get_storage_status()}
+
+    def test_storage_s3(self, body: dict | None = None) -> dict:
+        override = (body or {}).get("s3") if isinstance(body, dict) and isinstance(body.get("s3"), dict) else body
+        return self.ltx.test_s3_connection(override=override if isinstance(override, dict) else None)
+
+    def capture_ltx_snapshot(self, force_full: bool = False, sync_s3: bool = True, actor: str = "user") -> dict:
+        res = self.ltx.capture_frame(force_full=force_full, sync_s3=sync_s3)
+        if not res.get("skipped"):
+            fr = res.get("frame") or {}
+            self.emit("storage.ltx.captured", actor=actor, payload={"txid": fr.get("txid"), "kind": fr.get("kind"), "changed_pages": fr.get("changed_pages"), "s3_synced": fr.get("s3_synced")})
+        return res
+
+    def sync_ltx_to_s3(self, actor: str = "user") -> dict:
+        res = self.ltx.sync_pending_to_s3()
+        self.emit("storage.s3.synced", actor=actor, payload={"synced": res.get("synced", 0), "ok": res.get("ok", False)})
+        return res
+
+    def verify_ltx_pitr(self, max_txid: int | None = None) -> dict:
+        fd, tmp = tempfile.mkstemp(prefix="wb_pitr_verify_", suffix=".db")
+        os.close(fd)
+        try:
+            res = self.ltx.restore_pitr(tmp, max_txid=max_txid)
+            res["verified_only"] = True
+            return res
+        except Exception as e:
+            raise WorkbenchError(f"PITR 回放校验失败: {e}", 400)
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def toggle_litestream(self, enabled: bool, actor: str = "user") -> dict:
+        cfg = self.ltx.update_config({"litestream_enabled": bool(enabled)})
+        st = self.ltx.status().get("litestream") or {}
+        self.emit("storage.litestream.toggled", actor=actor, payload={"enabled": bool(enabled), "running": bool(st.get("running"))})
+        return {"ok": True, "config": cfg, "litestream": st}
+
+    def get_analytics_overview(self, project_id: str | None = None) -> dict:
+        return self.analytics.overview(project_id=project_id)
+
+    def export_parquet_archive(self, sync_s3: bool = True, day_tag: str | None = None, actor: str = "user") -> dict:
+        cli = self.ltx.make_s3_client() if sync_s3 else None
+        res = self.analytics.export_parquet(s3_client=cli, day_tag=day_tag)
+        if res.get("ok"):
+            self.emit("storage.parquet.exported", actor=actor, payload={"partition": res.get("partition"), "total_bytes": res.get("total_bytes"), "s3_synced_count": res.get("s3_synced_count")})
+        return res
+
+    def run_analytics_query(self, sql: str, project_id: str | None = None, max_rows: int = 200) -> dict:
+        res = self.analytics.query_readonly(sql, project_id=project_id, max_rows=max_rows)
+        if not res.get("ok"):
+            raise WorkbenchError(res.get("error") or "DuckDB 查询失败", 400)
+        return res
