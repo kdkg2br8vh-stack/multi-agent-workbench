@@ -210,16 +210,29 @@ const PROBE_JS = (profile) => `(() => {
 const STATE_JS = (profile) => `(() => {
   const P = ${profileJs(profile)};
   const users = window.__wbPickAll(P.user_msg).els;
-  const agents = window.__wbPickAll(P.agent_msg).els;
-  const last = agents.length ? (agents[agents.length-1].innerText || "") : "";
-  const norm = last.replace(/\\s+/g, " ").trim();
-  return { userCount: users.length, agentCount: agents.length, lastLen: norm.length,
-           head: norm.slice(0, 40), tail: norm.slice(-40), full: norm.slice(0, 8000) };
+  const rawAgents = window.__wbPickAll(P.agent_msg).els;
+  // 去重嵌套节点，避免父子同时命中造成正文重复
+  const agents = rawAgents.filter((el, idx) => !rawAgents.some((other, j) => j !== idx && other.contains(el)));
+  const lastUser = users.length ? users[users.length - 1] : null;
+  let turnAgents = agents;
+  if (lastUser && agents.length > 1) {
+    const afterUser = agents.filter((el) => !!(lastUser.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (afterUser.length) turnAgents = afterUser;
+  }
+  const mergedParts = turnAgents.map((el) => (el.innerText || "").replace(/\\r/g, "").trim()).filter(Boolean);
+  const rawFull = mergedParts.length ? mergedParts.join("\\n\\n") : (agents.length ? (agents[agents.length-1].innerText || "").replace(/\\r/g, "").trim() : "");
+  const norm = rawFull.replace(/\\s+/g, " ").trim();
+  return { userCount: users.length, agentCount: agents.length, lastLen: rawFull.length,
+           head: norm.slice(0, 40), tail: norm.slice(-40), full: rawFull.slice(0, 120000) };
 })()`;
 
 function cursorOf(st) {
-  const h = hashOf(`${st.userCount}|${st.agentCount}|${st.lastLen}|${st.head}|${st.tail}`);
+  // 仅对最后一条回复正文做内容哈希，避免虚拟滚动列表卸载旧消息时 DOM 计数下降导致游标误判停滞或误触发
+  const h = hashOf(`${st.lastLen}|${st.head}|${st.tail}`);
   return `gen|${st.userCount}|${st.agentCount}|${h}`;
+}
+function legacyCursorHash(st) {
+  return hashOf(`${st.userCount}|${st.agentCount}|${st.lastLen}|${st.head}|${st.tail}`);
 }
 function parseCursor(c) {
   const m = /^gen\|(\d+)\|(\d+)\|([0-9a-f]*)$/.exec(String(c || "").trim());
@@ -336,8 +349,9 @@ async function main() {
       if (!t) { emit({ ok: false, status: "error", reason: "empty-text" }, 2); return; }
       const st0 = await c.evalJs(PROBE_JS(profile));
       if (!st0.editor) { emit({ ok: false, status: "error", reason: "editor-not-found" }, 2); return; }
-      if (st0.busy) { emit({ ok: false, status: "busy", reason: "target-generating", cursor_before: cursorOf({ userCount: st0.userMsgs, agentCount: st0.agentMsgs, lastLen:0, head:"", tail:"" }) }, 6); return; }
-      const cursorBefore = `gen|${st0.userMsgs}|${st0.agentMsgs}|0`;
+      const stPre = await c.evalJs(STATE_JS(profile));
+      const cursorBefore = cursorOf(stPre);
+      if (st0.busy) { emit({ ok: false, status: "busy", reason: "target-generating", cursor_before: cursorBefore }, 6); return; }
       await focusAndClear(c, st0.editor);
       const expect = await typeText(c, t, q);
       const st1 = await c.evalJs(PROBE_JS(profile));
@@ -357,7 +371,7 @@ async function main() {
     }
     if (args.cmd === "poll") {
       const before = parseCursor(args.cursor);
-      const stable = Math.max(1, parseInt(q.stable_polls, 10) || 2);
+      const stable = Math.max(2, parseInt(q.stable_polls, 10) || 3);
       const waitMs = args.wait > 0 ? args.wait : 15000;
       const deadline = Date.now() + waitMs;
       let lastFull = "", stableCount = 0, lastState = null;
@@ -365,11 +379,15 @@ async function main() {
         const st = await c.evalJs(STATE_JS(profile));
         const p0 = await c.evalJs(PROBE_JS(profile));
         const grew = st.agentCount > before.agent || st.userCount > before.user;
-        lastState = { userCount: st.userCount, agentCount: st.agentCount, busy: !!p0.busy };
-        if (grew && !p0.busy && st.full) {
+        const curHash = hashOf(`${st.lastLen}|${st.head}|${st.tail}`);
+        const curLegacy = legacyCursorHash(st);
+        const hashChanged = Boolean(before.hash && before.hash !== "0" && curHash !== before.hash && curLegacy !== before.hash);
+        const advanced = grew || (hashChanged && st.agentCount > 0 && st.lastLen > 0);
+        lastState = { userCount: st.userCount, agentCount: st.agentCount, busy: !!p0.busy, hashChanged };
+        if (advanced && !p0.busy && st.full) {
           if (st.full === lastFull) stableCount++; else { stableCount = 1; lastFull = st.full; }
           if (stableCount >= stable) {
-            emit({ ok: true, state: "done", raw_reply: st.full, cursor: cursorOf(st), matched_by: "cursor_growth", finished_at: new Date().toISOString() });
+            emit({ ok: true, state: "done", raw_reply: st.full, cursor: cursorOf(st), matched_by: grew ? "cursor_growth" : "content_hash_change", finished_at: new Date().toISOString() });
             return;
           }
         } else { stableCount = 0; lastFull = ""; }

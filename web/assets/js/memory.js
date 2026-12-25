@@ -9,6 +9,10 @@ async function loadProjectMemory(){
     const po = (state.projects || []).find(p => p.id === pid);
     badge.textContent = (po ? po.name : pid) + ' (' + pid + ')';
   }
+  const _listEl = $('#memPageList');
+  if(_listEl && !(state.memory.pages || []).length && !state.memory.editMode){
+    _listEl.innerHTML = '<div class="ui-empty is-loading"><span class="ui-spin"></span><span>正在加载项目记忆库词条…</span></div>';
+  }
   try{
     const [idx, logRes] = await Promise.all([
       api('/api/projects/' + encodeURIComponent(pid) + '/memory'),
@@ -85,7 +89,7 @@ function renderMemoryDetail(){
       return;
     }
     if(hd) hd.textContent = (p.pinned ? '[置顶] ' : '') + (p.title || p.slug);
-    const metaHtml = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line)">
+    const metaHtml = `<div class="mem-meta">
       <span class="pill gray">${esc(p.slug)}</span>
       <span class="pill blue">${esc(p.category || 'general')}</span>
       ${p.pinned ? '<span class="pill amber">置顶红线</span>' : ''}
@@ -94,7 +98,7 @@ function renderMemoryDetail(){
       ${(p.backlinks || []).length ? `<span class="pill green">入链: ${esc(p.backlinks.join(', '))}</span>` : ''}
       ${(p.source_tasks || []).length ? `<span class="pill gray">来源: ${esc(p.source_tasks.join(', '))}</span>` : ''}
     </div>`;
-    prev.innerHTML = metaHtml + (p.summary ? `<div style="color:var(--gold);margin-bottom:10px;font-size:12px">摘要：${esc(p.summary)}</div>` : '') + mdRender(p.content || '（空正文）');
+    prev.innerHTML = metaHtml + (p.summary ? `<div class="mem-summary"><b>摘要</b>${esc(p.summary)}</div>` : '') + `<div class="md mem-md">${mdRender(p.content || '（空正文）')}</div>`;
   }else{
     if(hd) hd.textContent = p ? ('编辑词条 · ' + p.slug) : '新建词条';
   }

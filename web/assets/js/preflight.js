@@ -99,7 +99,7 @@ function renderPreflight(){
     el.innerHTML = `<div class="pf-guide">
       <h4>方案 Pre-Flight 预检器</h4>
       <p>当前没有待确认的方案草案。可在左侧切换「生成方案」下达新目标，或点击下方任意历史方案加载只读拓扑预演。</p>
-      <div class="pf-guide-list">${histHtml || '<div class="pf-empty">暂无历史方案记录。</div>'}</div>
+      <div class="pf-guide-list">${histHtml || '<div class="ui-empty"><b>暂无历史方案记录</b><p>可在左侧将发送模式切换为「生成方案」，输入目标后生成首个待确认草案。</p></div>'}</div>
     </div>`;
     if(badge) badge.textContent = '待草案 · 可预演历史';
     state.preflight.sig = '';
@@ -129,12 +129,11 @@ function renderPreflight(){
     + (histOpts ? `<optgroup label="历史方案（只读预演）">${histOpts}</optgroup>` : '');
   let body = '';
   if(state.preflight.loading && !data){
-    body = '<div class="pf-empty">预检中…</div>';
+    body = '<div class="ui-empty is-loading"><span class="ui-spin"></span><span>正在分析依赖分层与路径锁串行化拓扑…</span></div>';
   } else if(state.preflight.error && !data){
-    body = `<div class="pf-item bad"><div class="pf-item-hd"><span>预检失败</span></div>${esc(state.preflight.error)}</div>
-      <div class="pf-acts"><button class="btn small" onclick="runPreflightNow()">重新预检</button></div>`;
+    body = `<div class="ui-empty is-error"><b>预检请求失败</b><p>原因：${esc(state.preflight.error)}。请确认草案包含可解析的任务项且 8096 服务在线后重试。</p><div class="ui-empty-acts"><button class="btn small" onclick="runPreflightNow()">重新预检</button></div></div>`;
   } else if(!data){
-    body = '<div class="pf-empty">等待预检结果…</div>';
+    body = '<div class="ui-empty is-loading"><span class="ui-spin"></span><span>正在等待预检接口返回结果…</span></div>';
   } else {
     const layers = data.parallel_layers || [];
     const maxPar = layers.reduce((m, l) => Math.max(m, (l || []).length), 0);

@@ -17,7 +17,7 @@ function contractRunHtml(cid){
     `<div class="ctr-row">${x.ok ? '<span class="ck-ok">[PASS]</span>' : '<span class="ck-no">[FAIL]</span>'} <span class="pill gray">${esc(x.phase || '')}</span> <code class="ctr-type">${esc(x.type || '')}</code> <span class="ctr-param">${esc(contractAssertionSummary(x.assertion || {}))}</span>${x.detail ? ' · ' + esc(x.detail) : ''}</div>`
   ).join('');
   const sampleTag = r._used_sample ? ' <span class="pill blue">含试跑样本文本</span>' : '';
-  return `<div class="ctr-run">
+  return `<div class="ctr-run ${r.ok ? 'is-ok' : 'is-fail'}">
     <div class="ctr-run-hd"><span class="pill ${r.ok ? 'green' : 'red'}">${r.ok ? '试跑全部通过' : '试跑未通过'}</span>${sampleTag} <span class="ctr-muted">PASS ${r.passed || 0} / FAIL ${r.failed || 0} / 共 ${r.total || 0} 条</span></div>
     ${rows || '<div class="ctr-muted">（无可执行断言）</div>'}
   </div>`;
@@ -31,21 +31,21 @@ function renderContracts(){
   const list = state.contracts || [];
   const cnt = $('#contractCount');
   if(cnt) cnt.textContent = `${list.length} 套（内置 ${list.filter(c => c.builtin).length} · 自定义 ${list.filter(c => !c.builtin).length}）`;
-  if(!list.length){ el.innerHTML = '<div class="msg sys">暂无契约模板（无法连接 /api/contracts 或尚未初始化）</div>'; return; }
+  if(!list.length){ el.innerHTML = '<div class="ui-empty"><b>未加载到契约模板</b><p>请确认 8096 后端服务在线（若接口暂不可达可点击下方按钮重新拉取），或直接创建一套自定义契约模板。</p><div class="ui-empty-acts"><button class="btn small" onclick="refresh()">重新加载契约</button><button class="btn small primary" onclick="openContractModal()">创建契约模板</button></div></div>'; return; }
   el.innerHTML = list.map(c => `
-    <div class="ctr-card" data-contract-id="${esc(c.id)}">
+    <div class="ctr-card ${c.builtin ? 'is-builtin' : 'is-custom'}" data-contract-id="${esc(c.id)}">
       <div class="ctr-hd">
-        <span><b>${esc(c.name || c.id)}</b> <code class="ctr-id">${esc(c.id)}</code> <span class="pill ${c.builtin ? 'blue' : 'purple'}">${c.builtin ? '内置·可编辑' : '自定义'}</span></span>
+        <span class="ctr-head-main"><b>${esc(c.name || c.id)}</b> <code class="ctr-id">${esc(c.id)}</code> <span class="pill ${c.builtin ? 'builtin' : 'custom'}">${c.builtin ? '内置·可编辑' : '自定义'}</span></span>
         <span class="ctr-acts">
           <button class="btn small primary" onclick="runContractTest('${esc(c.id)}')">▶ 一键试跑</button>
-          <button class="btn small" onclick="openContractModal('${esc(c.id)}')">编辑</button>
-          ${c.builtin ? '' : `<button class="btn small danger" onclick="deleteContract('${esc(c.id)}')">删除</button>`}
+          <button class="btn small" onclick="openContractModal('${esc(c.id)}')">编辑契约</button>
+          ${c.builtin ? '' : `<button class="btn small danger" onclick="deleteContract('${esc(c.id)}')">删除契约</button>`}
         </span>
       </div>
       <div class="ctr-desc">${esc(c.description || '（无说明）')}</div>
       ${contractSkillBlockHtml(c.skill_prompt || '', { id: 'ctrSkill_' + c.id, title: 'Spec-First 行为规程（skill_prompt）' })}
-      <div class="ctr-grp"><div class="ctr-grp-t">Requires · 派发前门禁 <span class="pill amber">${(c.requires || []).length} 条</span></div>${contractAssertionList(c.requires || [])}</div>
-      <div class="ctr-grp"><div class="ctr-grp-t">Ensures · 交卷后硬核验 <span class="pill amber">${(c.ensures || []).length} 条</span></div>${contractAssertionList(c.ensures || [])}</div>
+      <div class="ctr-grp ctr-req"><div class="ctr-grp-t">Requires · 派发前门禁 <span class="pill amber">${(c.requires || []).length} 条</span></div>${contractAssertionList(c.requires || [])}</div>
+      <div class="ctr-grp ctr-ens"><div class="ctr-grp-t">Ensures · 交卷后硬核验 <span class="pill green">${(c.ensures || []).length} 条</span></div>${contractAssertionList(c.ensures || [])}</div>
       ${contractRunHtml(c.id)}
     </div>`).join('');
 }
@@ -94,6 +94,7 @@ window.openContractModal = (id) => {
   if($('#cSkillPrompt')) $('#cSkillPrompt').value = c ? (c.skill_prompt || '') : '';
   $('#cRequires').value = c ? JSON.stringify(c.requires || [], null, 2) : '[]';
   $('#cEnsures').value = c ? JSON.stringify(c.ensures || [], null, 2) : '[]';
+  const sb = $('#cSaveBtn'); if(sb) sb.textContent = editing ? '保存契约修改' : '创建契约模板';
   $('#contractModalBg').classList.add('on');
 };
 window.closeContractModal = () => { $('#contractModalBg').classList.remove('on'); };
@@ -111,7 +112,7 @@ window.saveContract = async () => {
   try{
     if(editing){
       await api('/api/contracts/' + encodeURIComponent(editing), { method:'PUT', body: payload });
-      toast(`契约模板 ${editing} 已更新`, 'ok');
+      toast(`契约模板 ${editing} 修改已保存`, 'ok');
     }else{
       payload.id = cid;
       await api('/api/contracts', { method:'POST', body: payload });

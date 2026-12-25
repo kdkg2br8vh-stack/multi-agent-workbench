@@ -108,7 +108,8 @@ function renderMsgs(){
   }
   if(state.pending){
     const who = coordLabel((state.board || {}).active_coordinator) || '最高指挥官';
-    html += `<div class="msg bot"><div class="who">${esc(who)}</div><span class="thinking"><span class="bars"><i></i><i></i><i></i></span><span id="thinkSec">推演中 · ${Math.floor((Date.now() - state.pending) / 1000)}s</span></span></div>`;
+    const cmdKind = (state.sendMode === 'plan' || state.planPending) ? 'commander_plan' : 'commander';
+    html += `<div class="msg bot"><div class="who">${esc(who)}</div><span class="thinking"><span class="bars"><i></i><i></i><i></i></span>${renderLiveStatus(cmdKind, { since: state.pending, pill: false, id: 'thinkSec' })}</span></div>`;
   }
   box.innerHTML = html;
   box.scrollTop = (forceBottom || stickBottom) ? box.scrollHeight : prevTop;
@@ -189,7 +190,7 @@ function renderPlanCard(p){
         <div class="q-ops">
           <textarea rows="2" placeholder="回答澄清问题（外部指挥官将携 thread_id 续接；手动模式下据此生成草案任务）" oninput="setClarifyReply('${esc(p.id)}',this.value)">${esc(u.reply || '')}</textarea>
           <button class="btn small primary" onclick="submitClarify('${esc(p.id)}')">回复并生成草案</button>
-          <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回</button>
+          <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回草案</button>
         </div>
       </div>`;
   } else if(p.state === 'invalid'){
@@ -198,15 +199,15 @@ function renderPlanCard(p){
       <ul class="errs">${errs.map(e => `<li>${esc(e)}</li>`).join('')}</ul>
       <div class="ops">
         <span class="tip">草案校验未通过，未建任何任务卡</span>
-        <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回</button>
+        <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回草案</button>
       </div>`;
   } else if(p.state === 'proposed'){
     body = `
       ${itemsHtml}
       <div class="ops">
         <span class="tip">已勾选 ${pickedCount}/${items.length} 条${hasDepErr ? ' · 存在依赖悬空' : ''}</span>
-        <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回</button>
-        <button class="btn small" onclick="toggleEditPlan('${esc(p.id)}')">${u.editing ? '完成修改' : '修改'}</button>
+        <button class="btn small ghost" onclick="rejectPlan('${esc(p.id)}')">驳回草案</button>
+        <button class="btn small" onclick="toggleEditPlan('${esc(p.id)}')">${u.editing ? '完成草案修改' : '修改草案项'}</button>
         <button class="btn small primary" ${(!pickedCount || hasDepErr) ? 'disabled' : ''} onclick="confirmPlan('${esc(p.id)}')">确认派发 (${pickedCount})</button>
       </div>`;
   } else {

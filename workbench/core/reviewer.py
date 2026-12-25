@@ -111,12 +111,16 @@ _CONTRACT_WB_DIR = str(REPO_ROOT)
 
 
 class ReviewerMixin:
-    def _queue_auto_review(self, task_id: str, attempt_no: int, source: str = "bridge"):
-        """任务进入 needs_review 时入队；实际处理在 tick() 里做，避免持锁做网络调用。"""
+    def _queue_auto_review(self, task_id: str, attempt_no: int, source: str = "bridge", delay_s: float = 0.0):
+        """任务进入 needs_review 时入队；支持 busy 退避延迟，实际处理在 tick() 里做，避免持锁做网络调用。"""
+        ready_at = time.monotonic() + max(0.0, float(delay_s or 0.0))
         with self._review_lock:
-            if any(x[0] == task_id and x[1] == attempt_no for x in self._review_queue):
-                return
-            self._review_queue.append((task_id, int(attempt_no), source))
+            for idx, x in enumerate(self._review_queue):
+                if x[0] == task_id and x[1] == int(attempt_no):
+                    if delay_s > 0:
+                        self._review_queue[idx] = (task_id, int(attempt_no), source, ready_at)
+                    return
+            self._review_queue.append((task_id, int(attempt_no), source, ready_at))
 
     @staticmethod
     def _rule_file_exists(chk: dict) -> tuple:
@@ -272,10 +276,29 @@ class ReviewerMixin:
                                     checks=checks, mode=mode, extra=contract_extra)
             return
         health = self._coordinator_health(coord, fresh=True)
+        busy_map = getattr(self, "_review_busy_retries", None)
+        if busy_map is None:
+            busy_map = {}
+            self._review_busy_retries = busy_map
+        rkey = (task_id, int(attempt_no))
         if not health.get("ok"):
             self._defer_auto_review(task_id, attempt_no, "manual_required",
                                     "coordinator 模式：当前指挥者不可用（%s）" % str(health.get("detail"))[:160],
                                     checks=checks, mode=mode, extra=contract_extra)
+            return
+        if health.get("busy"):
+            cnt = int(busy_map.get(rkey, 0)) + 1
+            if cnt <= 60:
+                busy_map[rkey] = cnt
+                if cnt in (1, 6, 18, 36):
+                    self.emit("review.auto.waiting_coordinator", task_id=task_id, attempt_no=attempt_no,
+                              actor="system", payload={"coordinator_id": cid, "retry": cnt, "reason": "coordinator_busy"})
+                self._queue_auto_review(task_id, attempt_no, source, delay_s=5.0)
+                return
+            busy_map.pop(rkey, None)
+            self._defer_auto_review(task_id, attempt_no, "manual_required",
+                                    "coordinator 连续繁忙超时（已自动等待 %d 次），转交人工验收" % cnt,
+                                    checks=checks, mode=mode, coordinator_id=cid, extra=contract_extra)
             return
         att_res = dict(attempt.get("result") or {})
         if att_res.get("raw_reply") and att_res.get("summary") and str(att_res["raw_reply"]).strip() == str(att_res["summary"]).strip():
@@ -297,10 +320,28 @@ class ReviewerMixin:
             reply = str(res.get("reply") or "")
             obj = extract_json_object(reply)
         except Exception as e:
+            err_s = "%s %s" % (str(e), str(getattr(e, "detail", "") or ""))
+            is_busy_err = (
+                (isinstance(e, CoordinatorError) and e.detail == "busy")
+                or ("正在生成中" in err_s)
+                or ("antigravity-generating" in err_s.lower())
+                or ("busy" in err_s.lower())
+            )
+            if is_busy_err:
+                cnt = int(busy_map.get(rkey, 0)) + 1
+                if cnt <= 60:
+                    busy_map[rkey] = cnt
+                    if cnt in (1, 6, 18, 36):
+                        self.emit("review.auto.waiting_coordinator", task_id=task_id, attempt_no=attempt_no,
+                                  actor="system", payload={"coordinator_id": cid, "retry": cnt, "reason": "coordinator_busy"})
+                    self._queue_auto_review(task_id, attempt_no, source, delay_s=5.0)
+                    return
+            busy_map.pop(rkey, None)
             self._defer_auto_review(task_id, attempt_no, "manual_required",
                                     "coordinator 评审失败：%s" % e, checks=checks, mode=mode,
                                     coordinator_id=cid, extra=contract_extra)
             return
+        busy_map.pop(rkey, None)
         decision = str(obj.get("decision") or "").strip().lower()
         notes = str(obj.get("notes") or "")[:1000]
         coord_checks = obj.get("checks")
@@ -401,11 +442,61 @@ class ReviewerMixin:
         self.emit("review.auto.deferred", task_id=task_id, attempt_no=attempt_no, actor="system",
                   payload={"state": state, "mode": mode, "notes": notes})
 
+    def _scan_orphaned_reviews(self):
+        """兜底自愈：重启或之前因指挥官繁忙短暂遗漏的 needs_review 自动重新入队。"""
+        now_m = time.monotonic()
+        last_scan = getattr(self, "_last_orphan_review_scan", 0.0)
+        if now_m - last_scan < 6.0:
+            return
+        self._last_orphan_review_scan = now_m
+        settings = self.get_review_mode()
+        if settings.get("mode") == "manual":
+            return
+        to_queue = []
+        with self.lock:
+            rows = self.conn.execute(
+                "SELECT id, current_attempt FROM tasks WHERE status='needs_review' ORDER BY id"
+            ).fetchall()
+            for r in rows:
+                tid = r["id"]
+                att_no = int(r["current_attempt"] or 0)
+                if att_no <= 0:
+                    continue
+                att = self._attempt_row(tid, att_no)
+                if not att or not att.get("result"):
+                    continue
+                raw_rev = att.get("review")
+                if not raw_rev:
+                    to_queue.append((tid, att_no, "recovery"))
+                    continue
+                try:
+                    rv = json.loads(raw_rev) if isinstance(raw_rev, str) else raw_rev
+                except Exception:
+                    rv = None
+                if isinstance(rv, dict) and rv.get("decision") == "manual_required":
+                    notes = str(rv.get("notes") or "")
+                    if ("正在生成中" in notes or "antigravity-generating" in notes.lower()) and self._attempt_age_s({"sent_at": rv.get("at")}) < 900:
+                        to_queue.append((tid, att_no, "busy_recover"))
+        for tid, att_no, src in to_queue:
+            self._queue_auto_review(tid, att_no, src)
+
     def _tick_review(self):
+        self._scan_orphaned_reviews()
+        now_m = time.monotonic()
+        ready = []
         with self._review_lock:
-            items = list(self._review_queue)
-            self._review_queue.clear()
-        for task_id, attempt_no, source in items:
+            kept = []
+            for item in self._review_queue:
+                if len(item) >= 4:
+                    task_id, attempt_no, source, ready_at = item[0], item[1], item[2], float(item[3])
+                else:
+                    task_id, attempt_no, source, ready_at = item[0], item[1], item[2], 0.0
+                if ready_at <= now_m:
+                    ready.append((task_id, attempt_no, source))
+                else:
+                    kept.append((task_id, attempt_no, source, ready_at))
+            self._review_queue[:] = kept
+        for task_id, attempt_no, source in ready:
             try:
                 self._auto_decide_review(task_id, attempt_no, source)
             except Exception as e:

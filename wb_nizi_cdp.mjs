@@ -1,4 +1,4 @@
-// wb_nizi_cdp.mjs —— 多agent协作工作台 · 逆子（WorkBuddy CDP 9223）只读探活/游标/轮询助手
+// workbuddy_cdp.mjs —— 多agent协作工作台 · Agent-1 (WorkBuddy)（WorkBuddy CDP 9223）只读探活/游标/轮询助手
 //
 // 用途（阶段 D · NiziAdapter 使用）：
 //   probe   只读探活：主对话框编辑框/发送键/生成态 + 会话 root + 最大 data-index
@@ -12,7 +12,7 @@
 //   - 目标定位时过滤 windowKind/windowAppId=office 预览页（以及其它非 main 独立窗口），精准命中主对话框。
 //
 // 用法：
-//   node wb_nizi_cdp.mjs probe|state|poll|select --cdp http://127.0.0.1:9223 [--cursor C] [--marker M] [--anchor A] [--title T] [--root R]
+//   node workbuddy_cdp.mjs probe|state|poll|select --cdp http://127.0.0.1:9223 [--cursor C] [--marker M] [--anchor A] [--title T] [--root R]
 // 输出：stdout 单行 JSON {ok, ...}
 import { createHash } from "node:crypto";
 
@@ -339,42 +339,86 @@ async function main() {
         process.stdout.write(JSON.stringify({ ok: true, state: "error", detail: "session_changed (root " + cur.root + " -> " + root + ")", target }) + "\n");
         return;
       }
-      const markers = [args.marker, args.anchor].filter((x) => x && String(x).trim());
-      const userItem = items.find((x) => x.idx > cur.idx && x.role === "user" && markers.some((mk) => x.text.includes(mk)));
-      let agentItem = null;
-      let matchedBy = null;
-      if (userItem) {
-        agentItem = items.find((x) => x.idx > userItem.idx && x.role === "agent");
-        if (!agentItem) {
-          process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "no_agent_reply_yet", root, user_idx: userItem.idx, maxIndex, target }) + "\n");
-          return;
+      const tidMatch = /\b(T-\d{8}-\d+)\b/.exec(String(args.marker || "") + " " + String(args.taskId || ""));
+      const taskTok = (args.taskId && String(args.taskId).trim()) || (tidMatch ? tidMatch[1] : "");
+      const markers = [args.marker, args.anchor, taskTok].filter((x, i, a) => x && String(x).trim() && a.indexOf(x) === i);
+      const extractReply = (itemList, isBusyNow) => {
+        // Tier 1: 用户派活气泡仍在 DOM 中（idx > cur.idx 且含 marker/anchor/taskId）
+        const uItem = itemList.find((x) => x.idx > cur.idx && x.role === "user" && markers.some((mk) => x.text.includes(mk)));
+        if (uItem) {
+          const nextUser = itemList.find((x) => x.idx > uItem.idx && x.role === "user");
+          const upperIdx = nextUser ? nextUser.idx : Infinity;
+          const agents = itemList.filter((x) => x.idx > uItem.idx && x.idx < upperIdx && x.role === "agent" && x.text);
+          if (!agents.length) {
+            return { found: false, detail: "no_agent_reply_yet", userIdx: uItem.idx, agentIdx: -1, text: "", matchedBy: null };
+          }
+          const merged = agents.map((a) => a.text).join("\n\n").trim();
+          const mb = args.marker && uItem.text.includes(args.marker) ? "dispatch_marker" : (args.anchor && uItem.text.includes(args.anchor) ? "anchor" : "task_id");
+          return { found: true, userIdx: uItem.idx, agentIdx: agents[agents.length - 1].idx, text: merged, matchedBy: mb };
         }
-        matchedBy = args.marker && userItem.text.includes(args.marker) ? "dispatch_marker" : "anchor";
-      } else {
-        // Fallback: WorkBuddy virtual list may recycle the original dispatch user bubble
-        // or the user may have nudged with a manual follow-up; match the latest agent reply mentioning marker/anchor.
-        const tidMatch = /\b(T-\d{8}-\d+)\b/.exec(String(args.marker || ""));
-        const agentMarkers = [...markers];
-        if (args.taskId && String(args.taskId).trim()) agentMarkers.push(String(args.taskId).trim());
-        if (tidMatch) agentMarkers.push(tidMatch[1]);
-        const fallbackAgent = [...items].reverse().find((x) => x.idx > cur.idx && x.role === "agent" && agentMarkers.some((mk) => x.text.includes(mk)));
-        if (!fallbackAgent) {
-          process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "marker_not_found", root, maxIndex, target }) + "\n");
-          return;
+        // Tier 2: 用户气泡已被虚拟列表卸载，但助手回复正文包含 marker/anchor/taskId
+        const fallbackAgent = [...itemList].reverse().find((x) => x.idx > cur.idx && x.role === "agent" && markers.some((mk) => x.text.includes(mk)));
+        if (fallbackAgent) {
+          const prevUser = [...itemList].reverse().find((x) => x.idx < fallbackAgent.idx && x.role === "user");
+          const nextUser = itemList.find((x) => x.idx > fallbackAgent.idx && x.role === "user");
+          const lo = Math.max(cur.idx, prevUser ? prevUser.idx : -1);
+          const hi = nextUser ? nextUser.idx : Infinity;
+          const turnAgents = itemList.filter((x) => x.idx > lo && x.idx < hi && x.role === "agent" && x.text);
+          const merged = (turnAgents.length ? turnAgents : [fallbackAgent]).map((a) => a.text).join("\n\n").trim();
+          return { found: true, userIdx: prevUser ? prevUser.idx : -1, agentIdx: (turnAgents.length ? turnAgents[turnAgents.length - 1].idx : fallbackAgent.idx), text: merged, matchedBy: "agent_marker_fallback" };
         }
-        agentItem = fallbackAgent;
-        matchedBy = "agent_marker_fallback";
-      }
+        // Tier 3: 虚拟滚动已彻底卸载用户气泡且回复未重复锚/任务号，只要 idx > cur.idx、内容哈希变化且页面已空闲，兜底采集尾部连续助手气泡防死锁
+        if (!isBusyNow) {
+          const afterCur = itemList.filter((x) => x.idx > cur.idx && x.text);
+          const lastItem = afterCur.length ? afterCur[afterCur.length - 1] : null;
+          if (lastItem && lastItem.role === "agent") {
+            const curLastHash = createHash("sha1").update(String(lastItem.idx) + "|" + lastItem.role + "|" + lastItem.text).digest("hex").slice(0, 12);
+            if (!cur.hash || curLastHash !== cur.hash) {
+              const lastUser = [...afterCur].reverse().find((x) => x.role === "user");
+              const lo = Math.max(cur.idx, lastUser ? lastUser.idx : -1);
+              const tailAgents = afterCur.filter((x) => x.idx > lo && x.role === "agent" && x.text);
+              if (tailAgents.length) {
+                return {
+                  found: true,
+                  userIdx: lastUser ? lastUser.idx : -1,
+                  agentIdx: tailAgents[tailAgents.length - 1].idx,
+                  text: tailAgents.map((a) => a.text).join("\n\n").trim(),
+                  matchedBy: "virtual_scroll_index_fallback"
+                };
+              }
+            }
+          }
+        }
+        return { found: false, detail: "marker_not_found", userIdx: -1, agentIdx: -1, text: "", matchedBy: null };
+      };
+
       const probe = await c.evalJs(PROBE_JS);
       const busy = !!(probe && probe.busy);
+      const first = extractReply(items, busy);
+      if (!first.found) {
+        process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: busy ? "generating" : first.detail, root, user_idx: first.userIdx, maxIndex, target }) + "\n");
+        return;
+      }
       if (busy) {
         process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: "generating", root,
-          user_idx: userItem ? userItem.idx : -1, agent_idx: agentItem.idx, raw_reply: agentItem.text, target }) + "\n");
+          user_idx: first.userIdx, agent_idx: first.agentIdx, raw_reply: first.text, target }) + "\n");
+        return;
+      }
+      // 双拍稳定性防抖（间隔 600ms）：防止工具调用间隙短暂 busy=false 提前截断回复
+      await sleep(600);
+      const probe2 = await c.evalJs(PROBE_JS);
+      const it2 = await c.evalJs(ITEMS_JS);
+      const second = extractReply((it2 && it2.items) || [], !!(probe2 && probe2.busy));
+      if ((probe2 && probe2.busy) || !second.found || second.text !== first.text) {
+        process.stdout.write(JSON.stringify({ ok: true, state: "running", detail: (probe2 && probe2.busy) ? "generating" : "stabilizing", root,
+          user_idx: second.userIdx >= 0 ? second.userIdx : first.userIdx,
+          agent_idx: second.agentIdx >= 0 ? second.agentIdx : first.agentIdx,
+          raw_reply: second.text || first.text, target }) + "\n");
         return;
       }
       process.stdout.write(JSON.stringify({ ok: true, state: "done", root,
-        user_idx: userItem ? userItem.idx : -1, agent_idx: agentItem.idx, raw_reply: agentItem.text,
-        matched_by: matchedBy, finished_at: new Date().toISOString(), target }) + "\n");
+        user_idx: second.userIdx, agent_idx: second.agentIdx, raw_reply: second.text,
+        matched_by: second.matchedBy, finished_at: new Date().toISOString(), target }) + "\n");
       return;
     }
     process.stdout.write(JSON.stringify({ ok: false, error: "unknown cmd: " + args.cmd }) + "\n");

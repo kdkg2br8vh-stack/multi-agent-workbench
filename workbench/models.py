@@ -46,12 +46,14 @@ def default_contract_templates() -> list:
         {
             "id": "frontend_html_safe",
             "name": "通用前端 HTML/JS 安全契约",
-            "description": "跨项目通用：自动校验任务锁定的 .html 文件（或项目根 .html）内联 JS 语法 + 回执关键字核验",
+            "description": "跨项目通用：自动校验任务锁定的 .html 文件（或项目根 .html）内联 JS 语法 + 前端反模板 UI 基准 + 回执关键字核验",
             "builtin": True,
             "skill_prompt": CONTRACT_DEFAULT_SKILL_PROMPT + (
                 " 本契约要点（跨项目通用）：实现修改只动目标前端页面且不破坏既有功能；"
+                "前端品质底线 = 优先复用项目既有 CSS Tokens / DESIGN.md，拒绝默认紫蓝渐变与卡片套卡片等 AI 模板味，"
+                "保证暗/亮双主题对比度 ≥ 4.5:1、补齐空/加载/报错态且按钮用明确动词、兼顾宽屏与窄屏无横向溢出；"
                 "契约核验 = 内联 JS node --check + 回执包含验证结论；"
-                "最小复现自测 = 提取内联 JS 跑 node --check 并贴出结果。"
+                "最小复现自测 = 提取内联 JS 跑 node --check（及无头浏览器 0 console/网络报错）并贴出结果。"
             ),
             "requires": [],
             "ensures": [

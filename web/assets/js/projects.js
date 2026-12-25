@@ -64,6 +64,7 @@ window.resetProjectForm = () => {
   $('#pjRootDir').value = '';
   $('#pjDesc').value = '';
   $('#pjEnv').value = '';
+  const psb = $('#pjSaveBtn'); if(psb) psb.textContent = '创建项目';
   renderProjectContractSelect('');
 };
 window.editProject = (pid) => {
@@ -76,6 +77,7 @@ window.editProject = (pid) => {
   $('#pjRootDir').value = p.root_dir || '';
   $('#pjDesc').value = p.description || '';
   $('#pjEnv').value = (p.env && Object.keys(p.env).length) ? JSON.stringify(p.env) : '';
+  const psb = $('#pjSaveBtn'); if(psb) psb.textContent = '保存项目修改';
   renderProjectContractSelect(p.default_contract_preset || '');
 };
 window.openProjectModal = () => {
@@ -102,7 +104,7 @@ window.saveProject = async () => {
   try{
     if(editing){
       await api('/api/projects/' + encodeURIComponent(editing), { method:'PUT', body:{ name: name || editing, root_dir, description, default_contract_preset, env } });
-      toast('已更新项目 ' + editing, 'ok');
+      toast('项目 ' + editing + ' 的修改已保存', 'ok');
     }else{
       await api('/api/projects', { method:'POST', body:{ id, name: name || id, root_dir, description, default_contract_preset, env } });
       toast('已创建项目 ' + id, 'ok');

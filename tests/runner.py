@@ -26,6 +26,7 @@ from tests.test_coordinators_review import (
     test_confirmation_gate_closure,
     test_coordinators_hot_switch_mock,
     test_plan_preflight_and_recover,
+    test_review_busy_retry_and_midstream_guards,
     test_review_mode_coordinator_and_retry_cap,
     test_review_mode_settings_and_rule,
 )
@@ -90,6 +91,7 @@ TESTS = [
     ("storage_stack_fts_ltx_s3_duckdb", test_storage_stack_fts_ltx_s3_duckdb),
     ("uploads_and_attachments", test_uploads_and_attachments),
     ("security_hardening", test_security_hardening),
+    ("review_busy_retry_and_midstream_guards", test_review_busy_retry_and_midstream_guards),
 ]
 
 

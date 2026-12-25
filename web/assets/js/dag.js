@@ -338,8 +338,28 @@ function bindDagNodeDrag(el){
   });
 }
 
+function ensureDagLiveDefs(svg){
+  if(!svg || svg.querySelector('#wbLiveSvgDefs')) return;
+  const ns = 'http://www.w3.org/2000/svg';
+  const defs = document.createElementNS(ns, 'defs');
+  defs.setAttribute('id', 'wbLiveSvgDefs');
+  const grad = (id, baseVar, midVar, hiVar) =>
+    `<linearGradient id="${id}" gradientUnits="objectBoundingBox" x1="-1.1" y1="0" x2="-0.1" y2="0">` +
+      `<stop offset="0" stop-color="var(${baseVar})"/><stop offset="0.36" stop-color="var(${baseVar})"/>` +
+      `<stop offset="0.46" stop-color="var(${midVar})"/><stop offset="0.5" stop-color="var(${hiVar})"/>` +
+      `<stop offset="0.54" stop-color="var(${midVar})"/><stop offset="0.64" stop-color="var(${baseVar})"/>` +
+      `<stop offset="1" stop-color="var(${baseVar})"/>` +
+      `<animate attributeName="x1" values="-1.1;1.1" dur="2.2s" repeatCount="indefinite"/>` +
+      `<animate attributeName="x2" values="-0.1;2.1" dur="2.2s" repeatCount="indefinite"/>` +
+    `</linearGradient>`;
+  defs.innerHTML = grad('wbLiveGradMint', '--live-mint-base', '--live-mint-mid', '--live-mint-hi')
+    + grad('wbLiveGradBlue', '--live-blue-base', '--live-blue-mid', '--live-blue-hi')
+    + grad('wbLiveGradAmber', '--live-amber-base', '--live-amber-mid', '--live-amber-hi');
+  svg.insertBefore(defs, svg.firstChild);
+}
 function renderDag(){
   const nodesEl = $('#dagNodes'); if(!nodesEl) return;
+  ensureDagLiveDefs(nodesEl.ownerSVGElement);
   renderDagScopeOptions();
   const tasks = dagVisibleTasks();
   if(state.dagDragging) return;
@@ -359,7 +379,10 @@ function renderDag(){
     const title = String(t.title || '');
     const shortTitle = title.length > 18 ? title.slice(0, 18) + '…' : title;
     const blocked = !!t.contract_blocked;
-    const lockTag = (t.locks || []).length ? `<text class="node-lock" x="${blocked ? DAG_NODE_W - 92 : DAG_NODE_W - 14}" y="24" text-anchor="end">[LOCK${t.lock_waiting ? '!' : ''}]</text>` : '';
+    const lockTxt = t.lock_waiting ? '等锁' : '锁';
+    const lockW = t.lock_waiting ? 40 : 30;
+    const lockX = blocked ? (DAG_NODE_W - 92 - lockW) : (DAG_NODE_W - 12 - lockW);
+    const lockTag = (t.locks || []).length ? `<g class="node-lock-chip"><rect class="node-lock-bg" x="${lockX}" y="9" width="${lockW}" height="16" rx="3"/><text class="node-lock" x="${lockX + lockW / 2}" y="20.5" text-anchor="middle">${lockTxt}</text></g>` : '';
     const blockedTag = blocked
       ? `<g class="node-contract-blocked"><title>${esc((t.contract_block_reasons || []).slice(0, 3).join('; ') || 'requires 门禁未通过')}</title><rect class="node-blocked-bg" x="${DAG_NODE_W - 84}" y="8" width="72" height="17" rx="3"/><text class="node-blocked-tx" x="${DAG_NODE_W - 48}" y="20" text-anchor="middle">⛔契约拦截</text></g>`
       : '';
@@ -367,14 +390,23 @@ function renderDag(){
     const lockLine = blocked
       ? ('⛔ 契约拦截' + ((t.contract_block_reasons || []).length ? ' · ' + String(t.contract_block_reasons[0]).slice(0, 22) : ''))
       : (lockNames.length ? ('锁: ' + lockNames.slice(0, 2).join(', ') + (lockNames.length > 2 ? '…' : '')) : '无路径锁');
+    const liveKind = taskLiveKind(t);
+    const subLine = liveKind
+      ? (() => {
+          const lm = (typeof LIVE_META !== 'undefined' && LIVE_META[liveKind]) ? LIVE_META[liveKind] : { label: st.label, tone: 'lv-mint' };
+          const since = taskLiveSince(t, liveKind);
+          return `<text class="node-sub" x="14" y="73">${esc(meta.name)} · <tspan class="live-shimmer-svg ${lm.tone}" data-live-since="${Math.round(since)}" data-live-label="${esc(lm.label)}" data-svg-live-tid="${esc(t.id)}">${esc(fmtLiveText(lm.label, since))}</tspan></text>`;
+        })()
+      : `<text class="node-sub" x="14" y="73">${esc(meta.name)} · ${esc(st.label)} · R${t.current_attempt || 0}</text>`;
     return `<g class="node-card${selected}${blocked ? ' contract-blocked' : ''}" data-id="${esc(t.id)}" transform="translate(${p.x},${p.y})">
       <rect class="node-rect ${st.cls}" width="${DAG_NODE_W}" height="${DAG_NODE_H}"/>
-      <circle cx="18" cy="20" r="4" style="fill:${st.color}"/>
+      <rect class="node-accent" x="1" y="20" width="3" height="66" rx="1.5" style="fill:${st.color}" opacity=".86"/>
+      <circle cx="18" cy="20" r="4"${liveKind ? ' class="live-node-pulse"' : ''} style="fill:${st.color}"/>
       <text class="node-id" x="29" y="24">${esc(t.id)}</text>
       ${lockTag}
       ${blockedTag}
       <text class="node-title" x="14" y="52">${esc(shortTitle)}</text>
-      <text class="node-sub" x="14" y="73">${esc(meta.name)} · ${esc(st.label)} · R${t.current_attempt || 0}</text>
+      ${subLine}
       <text class="node-sub" x="14" y="92"${blocked ? ' style="fill:var(--red);font-weight:700"' : ''}>${esc(lockLine)}</text>
     </g>`;
   }).join('');

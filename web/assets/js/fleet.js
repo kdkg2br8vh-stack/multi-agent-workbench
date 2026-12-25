@@ -63,7 +63,8 @@ function renderLanes(){
     const online = !!ag.online;
     const cur = ag.current_task ? (b.tasks || []).find(t => t.id === ag.current_task) : null;
     const q = ag.queue || [];
-    const busy = !!(cur || ag.busy);
+    const curTask = cur || (b.tasks || []).find(t => t.assignee === aid && (t.status === 'running' || t.status === 'dispatching')) || null;
+    const busy = !!(curTask || ag.busy);
     const detail = (ag.health && ag.health.detail) || '';
     const rtt = (ag.health && ag.health.latency_ms != null) ? (ag.health.latency_ms + 'ms') : '—';
     const channel = ag.channel || def.channel || '';
@@ -72,7 +73,7 @@ function renderLanes(){
     const cnt = ag.counts || {};
     const total = (cnt.total != null) ? cnt.total : ((b.tasks || []).filter(t => t.assignee === aid).length);
     const done = (cnt.done != null) ? cnt.done : ((b.tasks || []).filter(t => t.assignee === aid && (t.status === 'done' || t.status === 'accepted')).length);
-    const sub = esc(channel) + (online ? ' · RTT ' + esc(rtt) : '');
+    const sub = `<span class="fc-chan">${esc(channel || '未配置通道')}</span>` + (online ? `<span class="fc-rtt">RTT ${esc(rtt)}</span>` : '');
     return `<div class="fleet-card ${online ? '' : 'offline'}">
       <div class="fc-top">
         <div class="fc-avatar av-${esc(meta.color)}">${esc(meta.mono)}</div>
@@ -80,9 +81,11 @@ function renderLanes(){
           <div class="fc-name">${esc(meta.full)} ${modeBadgeHtml(mode)}</div>
           <div class="fc-sub">${sub}</div>
         </div>
-        <span class="pill ${!online ? 'red' : busy ? 'blue' : 'green'}">${!online ? '离线' : busy ? '执行中' : '空闲就绪'}</span>
+        ${!online ? renderLiveStatus('offline')
+          : (busy || curTask) ? renderLiveStatus('running', { label: (curTask && curTask.id) ? ('Working · 执行 ' + curTask.id) : 'Working · 忙碌中', since: curTask ? taskLiveSince(curTask, taskLiveKind(curTask) || 'running') : Date.now(), tone: 'lv-mint' })
+          : renderLiveStatus('idle')}
       </div>
-      <div class="fc-caps">${caps.length ? caps.map(c => `<span class="pill purple">@${esc(c)}</span>`).join('') : '<span class="fc-muted">未声明能力标签（可在配置中补充）</span>'}</div>
+      <div class="fc-caps">${caps.length ? caps.map(c => `<span class="cap-chip">@${esc(c)}</span>`).join('') : '<span class="fc-muted">未声明能力标签（可在配置中补充）</span>'}</div>
       <div class="fc-status"${detail ? ` title="原始探活信息：${esc(detail)}"` : ''}>${!online ? '⚠ 离线：' + esc(healthDetailZh(detail, false)) : cur ? `当前执行：<b>${esc(cur.id)}</b> ${esc(cur.title)}` : `等待派发指令${q.length ? '（队列中 ' + q.length + ' 条待处理）' : ''}`}</div>
       <div class="fc-stats">
         <div><b>${Number(total)}</b>累计</div>
@@ -119,7 +122,7 @@ function renderCapPool(){
   if(!caps.length){
     const sample = ['code', 'review', 'ops'];
     const rows = sample.map(cap => `<tr>
-      <td><span class="pill purple">@${cap}</span></td>
+      <td><span class="cap-chip">@${cap}</span></td>
       <td><span class="fc-muted">暂无 Agent 声明该能力标签</span></td>
       <td><span class="pill gray">未命中（待配置）</span></td>
       <td><span class="fc-muted">在「配置」中为 Agent 添加 @${cap} 后，按 在线 &gt; 空闲 &gt; 无锁冲突 &gt; 低 RTT 自动命中</span></td>
@@ -149,7 +152,7 @@ function renderCapPool(){
       return `<span class="pill ${pill}" style="margin-right:4px" title="${esc((x.ag.health && x.ag.health.detail) || '')}">${esc(meta.name)} · ${stateTxt}${x.online && x.rtt != null ? ' · ' + x.rtt + 'ms' : ''}</span>${modeBadgeHtml(x.mode)} `;
     }).join('');
     return `<tr>
-      <td><span class="pill purple">@${esc(cap)}</span></td>
+      <td><span class="cap-chip">@${esc(cap)}</span></td>
       <td>${candHtml}</td>
       <td>${hit ? `<span class="pill green">${esc(agentMeta(hit.aid).full)}</span> ${modeBadgeHtml(hit.mode)}` : '<span class="pill red">无在线候选（将等待上线）</span>'}</td>
       <td>${list.length} 个候选 · 在线 ${onlineList.length} · 空闲 ${idle.length}</td>
@@ -284,7 +287,7 @@ window.openAgentModal = (aid) => {
   $('#agProbeCliMsg').textContent = '';
   $('#agCliProbeResult').innerHTML = '';
   $('#agCliPresetHint').textContent = '';
-  $('#agSaveBtn').textContent = isEdit ? '保存修改' : '保存接入';
+  $('#agSaveBtn').textContent = isEdit ? '保存修改' : '接入该 Agent';
   syncMcpTransport();
   const mode0 = isEdit ? (def.mode || 'cdp') : 'cdp';
   setAgentMode(mode0 === 'builtin' ? 'builtin' : (mode0 === 'mcp' ? 'mcp' : (mode0 === 'cli' ? 'cli' : 'cdp')));
@@ -573,7 +576,7 @@ window.saveAgent = async () => {
   try{
     if(st.editing){
       await api('/api/agents/' + encodeURIComponent(st.editing), { method:'PUT', body });
-      toast(`已更新 Agent ${st.editing}`, 'ok');
+      toast(`已保存 Agent ${st.editing} 的修改`, 'ok');
     } else {
       body.id = id;
       await api('/api/agents', { method:'POST', body });

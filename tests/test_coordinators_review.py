@@ -842,3 +842,79 @@ def test_plan_preflight_and_recover():
             core.close()
         except Exception:
             pass
+
+
+def test_review_busy_retry_and_midstream_guards():
+    """Verify coordinator busy auto-review backoff retry (no premature manual_required), midstream tail detection, and snappy GenericCdpAdapter poll_timeout_s."""
+    from workbench.adapters.cdp import GenericCdpAdapter, _incomplete_reply_reason
+    from workbench.coordinators import CoordinatorError
+
+    # 1. Midstream tail guard catches tool-call / waiting lines while passing clean receipts
+    assert _incomplete_reply_reason("正在排查...\n调用工具中 ViewImage\n已消耗\n0") == "midstream_thinking_waiting"
+    assert _incomplete_reply_reason("已读取 3 张图片\n等待模型响应\n") == "midstream_thinking_waiting"
+    assert _incomplete_reply_reason("验收回执完成 PASS。全部测试通过。") is None
+
+    # 2. GenericCdpAdapter default poll_timeout_s <= 5s (never stalls global tick)
+    gc = GenericCdpAdapter(cdp_url="http://127.0.0.1:9225", profile={})
+    assert gc.poll_timeout_s <= 5.0, gc.poll_timeout_s
+
+    # 3. Auto-review retries cleanly when coordinator is temporarily busy (Antigravity generating)
+    state = {"busy_left": 2, "chat_calls": 0}
+
+    def handler(method, path, body, headers):
+        if method == "GET" and path == "/health":
+            return 200, {"ok": True, "name": "busy-mock"}
+        if method == "POST" and path == "/chat":
+            state["chat_calls"] += 1
+            if state["busy_left"] > 0:
+                state["busy_left"] -= 1
+                return 503, {"error": "Antigravity 正在生成中，已拒发（不点停止、不打断）"}
+            return 200, {"reply": json.dumps({
+                "decision": "accept",
+                "checks": [{"item": "ok", "ok": True, "reason": "verified"}],
+                "notes": "recovered after busy",
+            }, ensure_ascii=False)}
+        return 404, {"error": "not found"}
+
+    srv, base = _start_mock_coord_server(handler)
+    try:
+        d = mk_tmp()
+        cfg = {"version": 1, "active": "busymock", "coordinators": [
+            {"id": "manual", "kind": "manual", "name": "手动", "enabled": True, "config": {}},
+            {"id": "busymock", "kind": "http-json", "name": "繁忙重试 Mock", "enabled": True,
+             "config": {"url": base + "/plan", "timeout_s": 10}},
+        ]}
+        with open(os.path.join(d, "coordinators.json"), "w", encoding="utf-8") as f:
+            f.write(json.dumps(cfg, ensure_ascii=False))
+        mock = MockAdapter("agent-3")
+        adapters = {"agent-3": mock,
+                    "agent-1": UnimplementedAdapter("agent-1", "Agent-1", "cdp:9223"),
+                    "agent-2": UnimplementedAdapter("agent-2", "Agent-2", "cdp:9222")}
+        core = Core(data_dir=d, adapters=adapters, poll_interval_s=0)
+        try:
+            core.set_review_mode({"mode": "coordinator", "max_auto_retries": 2})
+            t = core.create_task({"title": "繁忙退避重试测试", "assignee": "agent-3", "acceptance": ["ok"]})
+            core.tick()
+            att = core.get_task(t["id"])["attempts"][0]
+            mock.set_reply(att["dispatch_id"], receipt_text(t["id"]))
+            core.tick()
+            # First busy hit: must remain needs_review WITHOUT manual_required review record, and stay queued for retry
+            t_mid = core.get_task(t["id"])
+            assert t_mid["status"] == "needs_review", t_mid["status"]
+            assert t_mid["attempts"][0]["review"] is None, t_mid["attempts"][0]["review"]
+            assert len(core._review_queue) == 1, core._review_queue
+            # Fast-forward backoff timer twice so it retries through busy #2 and succeeds on call #3
+            for _ in range(3):
+                with core._review_lock:
+                    core._review_queue[:] = [(x[0], x[1], x[2], 0.0) for x in core._review_queue]
+                core.tick()
+            t_done = core.get_task(t["id"])
+            assert t_done["status"] == "done", t_done
+            assert t_done["attempts"][0]["review"]["decision"] == "accept", t_done["attempts"][0]["review"]
+            assert state["chat_calls"] == 3, state
+            return "busy_auto_retry=3calls->done + midstream_guard + poll_timeout<=5s ok"
+        finally:
+            core.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()

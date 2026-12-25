@@ -12,7 +12,7 @@
 
   function renderBadges(st){
     const box = $('#stStackBadges'); if(!box) return;
-    if(!st){ box.innerHTML = '<div class="ctr-muted">加载存储栈状态中…</div>'; return; }
+    if(!st){ box.innerHTML = '<div class="ui-empty is-loading" style="grid-column:1/-1"><span class="ui-spin"></span><span>正在加载存储栈状态中…</span></div>'; return; }
     const sq = st.sqlite || {};
     const fts = st.fts5 || {};
     const ltx = st.ltx || {};
@@ -28,7 +28,7 @@
       { k:'DuckDB OLAP', v:an.available ? `v${an.version || '?'}` : '未安装', sub:`Parquet 归档 ${pq.files_count || 0} 个 (${fmtBytes(pq.total_bytes)})`, cls:an.available ? 'purple' : 'red' }
     ];
     box.innerHTML = badges.map(b => `
-      <div class="st-badge">
+      <div class="st-badge st-${esc(b.cls)}">
         <div class="st-b-hd"><span>${esc(b.k)}</span><span class="pill ${b.cls}">${esc(b.v)}</span></div>
         <div class="st-b-sub">${esc(b.sub)}</div>
       </div>`).join('');
@@ -114,6 +114,10 @@
       if(manual) toast('存储栈与 DuckDB 分析数据已刷新', 'ok');
     }catch(e){
       if(manual) toast('加载存储栈状态失败：' + e.message, 'err');
+      const box = $('#stStackBadges');
+      if(box && !state.storageStatus){
+        box.innerHTML = `<div class="ui-empty is-error" style="grid-column:1/-1"><b>存储栈状态加载失败</b><p>原因：${esc(e.message || '网络请求异常')}。请确认 8096 后端在线后点击下方按钮重试（仅发起只读状态查询）。</p><div class="ui-empty-acts"><button class="btn small" onclick="loadStorageStack(true)">重新加载状态</button></div></div>`;
+      }
     }finally{
       _loadingStorage = false;
     }
@@ -248,18 +252,24 @@
     if(!inp || !out) return;
     const sql = (inp.value || '').trim();
     if(!sql){ toast('请输入只读 SQL（可用表：tasks / attempts / plans / summaries / events）'); return; }
-    out.innerHTML = '<div class="ctr-muted">DuckDB 执行中…</div>';
+    out.innerHTML = '<div class="ui-empty is-loading"><span class="ui-spin"></span><span>正在 DuckDB 列式引擎中执行只读查询…</span></div>';
     try{
       const res = await api('/api/analytics/query', { method:'POST', body:{ sql, project_id: state.activeProject || 'all', max_rows: 100 } });
       const cols = res.columns || [];
       const rows = res.rows || [];
-      if(!cols.length){ out.innerHTML = '<div class="ctr-muted">查询完成，无返回列</div>'; return; }
+      if(!cols.length){ out.innerHTML = '<div class="ui-empty"><b>查询已完成（无返回列）</b><p>当前语句未产生结果列，请使用 SELECT 查询 tasks / attempts / plans 等表。</p></div>'; return; }
       const th = cols.map(c => `<th>${esc(c)}</th>`).join('');
       const tb = rows.map(r => `<tr>${r.map(v => `<td>${esc(v == null ? '' : String(v))}</td>`).join('')}</tr>`).join('');
       out.innerHTML = `<div class="ctr-muted" style="margin-bottom:4px">返回 ${res.row_count} 行${res.truncated ? '（已截断）' : ''} · DuckDB ${esc(res.version || '')} · ${res.elapsed_ms} ms</div>
         <div class="md-tbl-wrap"><table class="data-table"><thead><tr>${th}</tr></thead><tbody>${tb || `<tr><td colspan="${cols.length}" class="ctr-muted">无匹配行</td></tr>`}</tbody></table></div>`;
     }catch(e){
-      out.innerHTML = `<div class="ctr-muted" style="color:var(--red)">查询失败：${esc(e.message)}</div>`;
+      out.innerHTML = `<div class="ui-empty is-error"><b>只读查询未通过</b><p>原因：${esc(e.message)}。分析引擎仅允许 SELECT / WITH 等只读语句，请检查 SQL 语法或表名后重试。</p></div>`;
     }
   };
+
+  // 初始只读预载：先给出明确加载反馈并立即拉取存储状态，冷切入策略页也能直接看到完整面板
+  if($('#stStackBadges') && !state.storageStatus){
+    renderBadges(null);
+    window.loadStorageStack(false);
+  }
 })();

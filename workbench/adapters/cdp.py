@@ -224,6 +224,16 @@ _MIDSTREAM_TAIL_LINES = (
     "处理中",
     "处理中...",
     "处理中…",
+    "等待模型响应",
+    "继续执行",
+    "调用工具中",
+)
+_MIDSTREAM_TAIL_PREFIXES = (
+    "调用工具中",
+    "正在调用",
+    "正在读取",
+    "正在运行",
+    "等待模型响应",
 )
 
 
@@ -241,9 +251,9 @@ def _incomplete_reply_reason(raw: str) -> str | None:
     s = (raw or "").strip()
     if not s:
         return None
-    # Check standalone status lines near the tail (last 160 chars) to avoid false positives in prose
-    tail_lines = [ln.strip() for ln in s[-160:].splitlines() if ln.strip()]
-    if any(ln in _MIDSTREAM_TAIL_LINES for ln in tail_lines):
+    # Check standalone status lines near the tail (last 200 chars) to avoid false positives in prose
+    tail_lines = [ln.strip() for ln in s[-200:].splitlines() if ln.strip()]
+    if any(ln in _MIDSTREAM_TAIL_LINES or any(ln.startswith(px) for px in _MIDSTREAM_TAIL_PREFIXES) for ln in tail_lines):
         return "midstream_thinking_waiting"
     return None
 
@@ -533,7 +543,7 @@ class GenericCdpAdapter(AgentAdapter):
         driver: str | None = None,
         node: str | None = None,
         timeout_s: float = 10.0,
-        poll_timeout_s: float = 30.0,
+        poll_timeout_s: float = 4.0,
         send_timeout_s: float = 240.0,
         offload_threshold: int = 1200,
         id: str = "generic-cdp",

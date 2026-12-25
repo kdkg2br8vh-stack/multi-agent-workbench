@@ -3,7 +3,7 @@ function renderTemplates(){
   el.innerHTML = V4_TEMPLATES.map(t => {
     const c = t.contract ? contractById(t.contract) : null;
     const linkHtml = t.contract
-      ? `<div class="ctr-muted" style="margin-top:5px">联动契约模板：<span class="pill ${c ? 'purple' : 'red'}" title="${esc(t.contract)}">${esc(c ? (c.name || c.id) : t.contract + '（未找到）')}</span> <code class="ctr-id">${esc(t.contract)}</code></div>`
+      ? `<div class="ctr-muted" style="margin-top:5px">联动契约模板：<span class="pill ${c ? 'blue' : 'red'}" title="${esc(t.contract)}">${esc(c ? (c.name || c.id) : t.contract + '（未找到）')}</span> <code class="ctr-id">${esc(t.contract)}</code></div>`
       : '';
     return `<div class="tpl-card">
       <div class="tpl-hd"><b>${esc(t.title)}</b><button class="btn small primary" onclick="applyTemplate('${esc(t.id)}')">一键套用</button></div>
@@ -57,14 +57,32 @@ function cmdCommands(){
   });
   return list;
 }
+function _cmdEscRe(s){ return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function _cmdHl(text, q){
+  const raw = String(text == null ? '' : text);
+  const terms = String(q || '').trim().split(/\s+/).filter(Boolean)
+    .sort((a, b) => b.length - a.length).slice(0, 8);
+  if(!raw || !terms.length) return esc(raw);
+  let re;
+  try{ re = new RegExp('(' + terms.map(_cmdEscRe).join('|') + ')', 'gi'); }catch(e){ return esc(raw); }
+  let out = '', last = 0, m, guard = 0;
+  while((m = re.exec(raw)) && guard++ < 200){
+    if(!m[0].length){ re.lastIndex++; continue; }
+    if(m.index > last) out += esc(raw.slice(last, m.index));
+    out += '<mark class="cmd-hit">' + esc(m[0]) + '</mark>';
+    last = m.index + m[0].length;
+  }
+  out += esc(raw.slice(last));
+  return out;
+}
 function _renderCmdItems(list){
   cmdActiveList = list;
   const el = $('#cmdList'); if(!el) return;
   el.innerHTML = list.length
     ? list.map((c, i) => `<div class="cmd-item${i === 0 ? ' active' : ''}" data-i="${i}">
         <div class="cmd-item-main">
-          <span>${c.badge ? `<span class="pill ${esc(c.badgeCls || 'gray')}" style="margin-right:6px">${esc(c.badge)}</span>` : ''}${esc(c.name)}</span>
-          ${c.sub ? `<div class="cmd-hit-sub">${esc(c.sub)}</div>` : ''}
+          <span>${c.badge ? `<span class="pill ${esc(c.badgeCls || 'gray')}" style="margin-right:6px">${esc(c.badge)}</span>` : ''}${c.nameHtml || esc(c.name)}</span>
+          ${c.sub ? `<div class="cmd-hit-sub">${c.subHtml || esc(c.sub)}</div>` : ''}
         </div>
         <span class="kbd">Enter</span>
       </div>`).join('')
@@ -77,12 +95,15 @@ function _renderCmdItems(list){
     };
   });
 }
-function _ftsHitToCmd(h){
+function _ftsHitToCmd(h, q){
   const tMap = { task:['任务','blue'], plan:['草案','amber'], summary:['总结','green'], memory:['记忆','purple'] };
   const [badge, badgeCls] = tMap[h.entity_type] || [h.entity_type, 'gray'];
+  const title = h.title || h.entity_id;
   return {
-    name: h.title || h.entity_id,
+    name: title,
+    nameHtml: _cmdHl(title, q),
     sub: h.snippet || '',
+    subHtml: h.snippet ? _cmdHl(h.snippet, q) : '',
     badge: 'FTS5 · ' + badge,
     badgeCls,
     run: () => {
@@ -106,7 +127,7 @@ function renderCmdList(filter){
       const pid = state.activeProject || 'all';
       const res = await api(`/api/search?q=${encodeURIComponent(q)}&project_id=${encodeURIComponent(pid)}&limit=18`);
       if(seq !== _ftsSearchSeq) return;
-      const hits = (res && Array.isArray(res.hits)) ? res.hits.map(_ftsHitToCmd) : [];
+      const hits = (res && Array.isArray(res.hits)) ? res.hits.map(h => _ftsHitToCmd(h, q)) : [];
       if(hits.length){
         const merged = base.slice(0, 8).concat(hits);
         _renderCmdItems(merged);

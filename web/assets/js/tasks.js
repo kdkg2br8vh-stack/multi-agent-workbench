@@ -42,7 +42,7 @@ function contractAssertionRow(a, res){
   const src = (res && res.assertion && typeof res.assertion === 'object') ? res.assertion : (a || {});
   const type = (res && res.type) || (src && src.type) || '';
   const param = contractAssertionSummary(src);
-  return `<div class="ctr-row">${mark} <code class="ctr-type">${esc(type)}</code> <span class="ctr-param">${esc(param)}</span>${detail}</div>`;
+  return `<div class="ctr-row${res ? (res.ok ? ' is-pass' : ' is-fail') : ''}">${mark} <code class="ctr-type">${esc(type)}</code> <span class="ctr-param">${esc(param)}</span>${detail}</div>`;
 }
 function taskContractView(t){
   const spec = (t && t.contracts && typeof t.contracts === 'object') ? t.contracts : {};
@@ -70,7 +70,7 @@ function contractSkillBlockHtml(sp, opts){
   const isDefault = !raw;
   const idAttr = opts.id ? ` id="${esc(opts.id)}"` : '';
   const title = opts.title || 'Spec-First 行为规程';
-  const pill = isDefault ? '<span class="pill gray">默认规程</span>' : '<span class="pill purple">模板规程</span>';
+  const pill = isDefault ? '<span class="pill gray">默认规程</span>' : '<span class="pill custom">模板规程</span>';
   const note = isDefault ? ' <span class="ctr-muted">（模板未配置 skill_prompt，派发时回退默认规程）</span>' : ` <span class="ctr-muted">${eff.length} 字</span>`;
   return `<div class="ctr-grp ctr-skill"${idAttr}>
     <div class="ctr-grp-t">${esc(title)} ${pill}${note}</div>
@@ -122,20 +122,20 @@ function renderTasks(){
       <div class="${cls}" data-id="${esc(t.id)}">
         <div class="t1">
           <span class="id">${esc(t.id)}${t.current_attempt > 0 ? ` · R${t.current_attempt}` : ''}</span>
-          <span class="pill ${st[1]}">${st[0]}</span>
+          ${taskStatusBadgeHtml(t)}
         </div>
         <div class="title">${esc(t.title)}</div>
         <div class="meta">
           <span class="pill ${meta.color}">${meta.name}</span>
           ${(() => { const tm = agentModeOf(t.assignee); return (tm && tm !== 'builtin') ? modeBadgeHtml(tm) : ''; })()}
-          ${agentCaps(t.assignee).map(c => `<span class="pill purple">@${esc(c)}</span>`).join('')}
+          ${agentCaps(t.assignee).map(c => `<span class="cap-chip">@${esc(c)}</span>`).join('')}
           ${deps.length ? `<span class="${depBad ? 'dep-warn' : ''}">依赖 ${esc(deps.join(', '))}${depBad ? '（上游异常）' : ''}</span>` : ''}
           ${contractBlockBadge(t)}
           ${lockBadge(t)}
         </div>
       </div>`;
   };
-  if(!list.length){ listEl.innerHTML = '<div class="msg sys" style="margin-top:20px">当前筛选条件下暂无任务</div>'; return; }
+  if(!list.length){ listEl.innerHTML = '<div class="ui-empty" style="margin-top:14px"><b>当前筛选条件下暂无任务</b><p>可切换上方分组标签或清空搜索关键词查看其它任务；也可点击右上角「+ 新建任务」创建并派发新任务。</p></div>'; return; }
   // 按「需要你处理 → 执行中 → 排队 → 归档」分组，最紧急的永远在最上面
   const GROUPS = [
     ['待你决断', t => t.status === 'needs_review' || t.status === 'failed' || (t.status === 'blocked' && t.dep_warning), true],

@@ -26,7 +26,7 @@ function renderDrawer(){
 
   $('#dMetaTop').innerHTML = `
     <span style="font-family:'Cascadia Mono',Consolas,monospace;font-size:12px;color:var(--muted);font-weight:600">${esc(t.id)}</span>
-    <span class="pill ${st[1]}">${st[0]}</span>
+    ${taskStatusBadgeHtml(t)}
     <span class="pill ${meta.color}">${esc(meta.full)}</span>
     <span class="pill gray">轮次 R${t.current_attempt || 0}</span>
   `;
@@ -103,7 +103,7 @@ function renderDrawer(){
           <div class="env-hd"><span class="up-id">${esc(u.id)}</span><span class="pill ${um.color}">${esc(um.full)}</span><span class="up-title">${esc(u.title)}</span></div>
           <div class="env-row"><span class="env-k">HEAD</span><div class="env-v">${esc(u.head || '（空）')}</div></div>
           ${u.tail ? `<div class="env-row"><span class="env-k">TAIL</span><div class="env-v">${esc(u.tail)}</div></div>` : ''}
-          <div class="env-row"><span class="env-k">PINNED</span><div class="env-v env-pins">${u.pins.length ? u.pins.map(p => `<span class="pill purple">${esc(p)}</span>`).join('') : '<span class="fc-muted">（无）</span>'}</div></div>
+          <div class="env-row"><span class="env-k">PINNED</span><div class="env-v env-pins">${u.pins.length ? u.pins.map(p => `<span class="cap-chip">${esc(p)}</span>`).join('') : '<span class="fc-muted">（无）</span>'}</div></div>
           <div class="env-row"><span class="env-k">EVIDENCE</span><div class="env-v">${u.evidence.length ? u.evidence.map(e => `<div class="ev-item" style="margin:2px 0">${esc(typeof e === 'string' ? e : JSON.stringify(e))}</div>`).join('') : '<span class="fc-muted">（无）</span>'}</div></div>
         </div>`;
       }).join('')}
@@ -165,7 +165,7 @@ function renderDrawer(){
             return contractAssertionRow(a, r);
           })
         : ctrReqChecks.map(c => contractAssertionRow(c.assertion || {}, c));
-      ctrInner += `<div class="ctr-grp"><div class="ctr-grp-t">Requires · 派发前门禁 <span class="pill amber">${ctrView.requires.length || ctrReqChecks.length} 条</span></div>${rows.join('')}</div>`;
+      ctrInner += `<div class="ctr-grp ctr-req"><div class="ctr-grp-t">Requires · 派发前门禁 <span class="pill amber">${ctrView.requires.length || ctrReqChecks.length} 条</span></div>${rows.join('')}</div>`;
     }
     if(ctrView.ensures.length || ctrEnsChecks.length){
       const okBadge = ctrReview && typeof ctrReview.contract_ok === 'boolean'
@@ -173,7 +173,7 @@ function renderDrawer(){
       const rows = ctrView.ensures.length
         ? ctrView.ensures.map((a, i) => contractAssertionRow(a, ctrEnsChecks[i]))
         : ctrEnsChecks.map(c => contractAssertionRow(c.assertion || {}, c));
-      ctrInner += `<div class="ctr-grp"><div class="ctr-grp-t">Ensures · 交卷后硬核验${okBadge} <span class="pill amber">${ctrView.ensures.length || ctrEnsChecks.length} 条</span></div>${rows.join('')}</div>`;
+      ctrInner += `<div class="ctr-grp ctr-ens"><div class="ctr-grp-t">Ensures · 交卷后硬核验${okBadge} <span class="pill green">${ctrView.ensures.length || ctrEnsChecks.length} 条</span></div>${rows.join('')}</div>`;
       if(ctrReview && Array.isArray(ctrReview.contract_failed_reasons) && ctrReview.contract_failed_reasons.length){
         ctrInner += `<div style="margin-top:5px;font-size:11px;color:var(--red)">失败原因：${ctrReview.contract_failed_reasons.map(esc).join('；')}</div>`;
       }
@@ -218,7 +218,7 @@ function renderDrawer(){
   } else if(lastAtt){
     resultHtml = `<div class="box" style="color:var(--muted)">第 R${lastAtt.attempt_no} 轮已派发（${esc(lastAtt.state || '')}），等待游标后回执…${lastAtt.sent_at ? ' 发送于 ' + esc(fmtDateTime(lastAtt.sent_at)) : ''}</div>`;
   } else {
-    resultHtml = `<div class="box" style="color:var(--muted)">尚未派发，暂无回执记录。</div>`;
+    resultHtml = `<div class="ui-empty" style="text-align:left"><b>尚未派发，暂无回执记录</b><p>任务进入派发队列并由执行者接收后，回执摘要与结构化证据会自动展示在此处；也可在下方手动补录回执。</p></div>`;
   }
 
   const histHtml = atts.length ? `

@@ -101,8 +101,8 @@ const STATUS = {
 const SSE_KINDS = ['agent.launched','coordinator.switched','dispatch.dispatching','dispatch.failed','dispatch.reply','dispatch.sent',
   'plan.clarifying','plan.confirmed','plan.invalid','plan.proposed','plan.rejected','plan.plain_reply','chat.reply',
   'receipt.manual','recovery.reconciled',
-  'review.done','review.mode.changed','review.auto.started','review.auto.rule','review.auto.accepted','review.auto.rejected','review.auto.deferred',
-  'task.blocked','task.cancelled','task.created','task.done','task.failed','task.requeued','task.retry',
+  'review.done','review.mode.changed','review.auto.started','review.auto.rule','review.auto.accepted','review.auto.rejected','review.auto.deferred','review.auto.contract',
+  'task.blocked','task.cancelled','task.created','task.done','task.failed','task.requeued','task.retry','task.lock_waiting',
   'task.unblocked','task.updated','plan.summarized','summary.pushed','settings.summary_push.updated',
   'scheduler.state.changed','task.routed','task.recovered','task.skipped','task.log','task.aborted',
   'task.contract_blocked','contract.created','contract.updated','contract.deleted',
@@ -157,7 +157,10 @@ const state = {
   preflight: { planId: null, loading: false, data: null, error: null, sig: '', timer: null },
   contracts: [],
   contractRuns: {},
-  contractModal: { editing: null }
+  contractModal: { editing: null },
+  liveHints: {},
+  liveReview: {},
+  lockWaitSince: {}
 };
 
 const $ = s => document.querySelector(s);
@@ -204,6 +207,192 @@ function setPending(on){
   if(!on) autoGrow();
 }
 
+// ===== 实时动态流光状态标签：renderLiveStatus(kind, opts) + 1s 原地计时（不整页重绘） =====
+const LIVE_META = {
+  commander:      { label: '推演中', tone: 'lv-mint' },
+  commander_plan: { label: 'Working · 正在生成方案', tone: 'lv-mint' },
+  dispatching:    { label: '派发中', tone: 'lv-blue' },
+  running:        { label: '执行中', tone: 'lv-blue' },
+  waiting_lock:   { label: '等锁排队中', tone: 'lv-amber' },
+  auto_review:    { label: '自动验收中', tone: 'lv-mint' }
+};
+const LIVE_ALIAS = {
+  pending: 'commander', thinking: 'commander',
+  working: 'commander_plan', plan: 'commander_plan', plan_generating: 'commander_plan',
+  reviewing: 'auto_review', review_auto: 'auto_review',
+  waiting: 'waiting_lock', lock_waiting: 'waiting_lock'
+};
+function parseLiveMs(v){
+  if(v == null || v === '') return 0;
+  if(typeof v === 'number') return v > 0 && v < 1e11 ? v * 1000 : v;
+  const n = Number(v);
+  if(!isNaN(n) && String(v).trim() !== '') return n > 0 && n < 1e11 ? n * 1000 : n;
+  const p = Date.parse(v);
+  return isNaN(p) ? 0 : p;
+}
+function fmtLiveText(label, sinceMs){
+  const base = parseLiveMs(sinceMs) || Date.now();
+  const sec = Math.max(0, Math.floor((Date.now() - base) / 1000));
+  return String(label) + ' · ' + sec + 's';
+}
+function isTaskAutoReviewing(t){
+  if(!t) return false;
+  if(t.auto_reviewing === true || t.status === 'reviewing') return true;
+  if(t.status !== 'needs_review') return false;
+  const atts = t.attempts || [];
+  const last = atts.length ? atts[atts.length - 1] : null;
+  if((last && last.review) || t.review) return false;
+  const rt = state.liveReview && state.liveReview[t.id];
+  if(rt && (Date.now() - rt) < 180000) return true;
+  const mode = (state.reviewMode && state.reviewMode.mode) || 'manual';
+  return mode !== 'manual' && !!(last && last.result);
+}
+function taskLiveKind(t){
+  if(!t) return null;
+  const st = String(t.status || '');
+  const hint = state.liveHints && state.liveHints[t.id];
+  if(hint && (Date.now() - hint.at) < 15000){
+    if(hint.kind === 'waiting_lock' || LIVE_META[hint.kind]) return hint.kind;
+    if(hint.stop) return null;
+  }
+  if(st === 'waiting_lock' || (t.lock_waiting && ['queued','blocked','rejected'].indexOf(st) >= 0)) return 'waiting_lock';
+  if(st === 'dispatching') return 'dispatching';
+  if(st === 'running') return 'running';
+  if(isTaskAutoReviewing(t)) return 'auto_review';
+  return null;
+}
+function taskLiveSince(t, kind){
+  if(!t) return Date.now();
+  const atts = t.attempts || [];
+  const last = atts.length ? atts[atts.length - 1] : null;
+  const hint = state.liveHints && state.liveHints[t.id];
+  if(hint && hint.kind === kind && hint.since) return hint.since;
+  if(kind === 'waiting_lock'){
+    return (state.lockWaitSince && state.lockWaitSince[t.id]) || Date.parse(t.updated_at || t.created_at) || Date.now();
+  }
+  if(kind === 'auto_review'){
+    return (state.liveReview && state.liveReview[t.id])
+      || Date.parse((last && last.result && last.result.received_at) || t.updated_at || '') || Date.now();
+  }
+  if(kind === 'dispatching' || kind === 'running'){
+    return Date.parse((last && last.sent_at) || t.updated_at || t.created_at || '') || Date.now();
+  }
+  return Date.now();
+}
+function renderLiveStatus(kind, opts){
+  opts = opts || {};
+  if(kind && typeof kind === 'object'){ opts = Object.assign({ task: kind }, opts); kind = taskLiveKind(opts.task) || opts.task.status; }
+  if(opts.task && (kind == null || kind === 'task' || kind === 'auto')){
+    const tk = taskLiveKind(opts.task);
+    if(tk) kind = tk;
+    else kind = opts.task.status;
+  }
+  const raw = String(kind || '');
+  const k = LIVE_ALIAS[raw] || raw;
+  const forAttr = opts.forId ? ' data-live-badge-for="' + esc(opts.forId) + '"' : '';
+  const meta = LIVE_META[k];
+  if(meta && !(opts.task && k === 'auto_review' && !isTaskAutoReviewing(opts.task))){
+    const label = opts.label || meta.label;
+    const sinceMs = parseLiveMs(opts.since) || Date.now();
+    const tone = opts.tone || meta.tone;
+    const idAttr = opts.id ? ' id="' + esc(opts.id) + '"' : '';
+    const span = '<span' + idAttr + ' class="live-shimmer ' + tone + '" data-live-since="' + Math.round(sinceMs) + '" data-live-label="' + esc(label) + '" data-live-kind="' + esc(k) + '">' + esc(fmtLiveText(label, sinceMs)) + '</span>';
+    if(opts.pill === false) return span;
+    return '<span class="live-pill ' + tone + '"' + forAttr + ' data-live-kind="' + esc(k) + '"><i class="live-dot" aria-hidden="true"></i>' + span + '</span>';
+  }
+  if(k === 'idle') return '<span class="pill green"' + forAttr + ' data-live-static="idle">空闲待命</span>';
+  if(k === 'offline') return '<span class="pill red"' + forAttr + ' data-live-static="offline">离线</span>';
+  const st = STATUS[raw] || [opts.label || raw || '未知', 'gray'];
+  const label = opts.label || st[0];
+  const color = opts.color || st[1] || 'gray';
+  return '<span class="pill ' + color + '"' + forAttr + ' data-live-static="' + esc(raw) + '">' + esc(label) + '</span>';
+}
+function taskStatusBadgeHtml(t, opts){
+  if(!t) return renderLiveStatus('idle', opts);
+  const lk = taskLiveKind(t);
+  const o = Object.assign({ forId: t.id }, opts || {});
+  if(lk) return renderLiveStatus(lk, Object.assign(o, { since: taskLiveSince(t, lk) }));
+  const st = STATUS[t.status] || [t.status, 'gray'];
+  return renderLiveStatus(t.status, Object.assign(o, { label: st[0], color: st[1] }));
+}
+function tickLiveStatus(){
+  const now = Date.now();
+  document.querySelectorAll('[data-live-since]').forEach(el => {
+    const since = parseLiveMs(el.getAttribute('data-live-since'));
+    if(!since) return;
+    const label = el.getAttribute('data-live-label') || '执行中';
+    const sec = Math.max(0, Math.floor((now - since) / 1000));
+    const next = label + ' · ' + sec + 's';
+    if(el.textContent !== next) el.textContent = next;
+  });
+}
+function handleLiveSseHint(evType, taskId, pl){
+  if(!taskId) return;
+  const now = Date.now();
+  state.liveHints = state.liveHints || {};
+  state.liveReview = state.liveReview || {};
+  state.lockWaitSince = state.lockWaitSince || {};
+  let optimistic = null;
+  if(evType === 'dispatch.dispatching'){
+    state.liveHints[taskId] = { kind: 'dispatching', since: now, at: now };
+    optimistic = 'dispatching';
+  }else if(evType === 'dispatch.sent'){
+    state.liveHints[taskId] = { kind: 'running', since: now, at: now };
+    optimistic = 'running';
+  }else if(evType === 'task.lock_waiting'){
+    state.lockWaitSince[taskId] = now;
+    state.liveHints[taskId] = { kind: 'waiting_lock', since: now, at: now };
+    if(state.board && Array.isArray(state.board.tasks)){
+      const bt = state.board.tasks.find(x => x.id === taskId);
+      if(bt) bt.lock_waiting = true;
+    }
+  }else if(evType === 'review.auto.started'){
+    const mode = pl.mode || (state.reviewMode && state.reviewMode.mode) || 'manual';
+    if(mode !== 'manual'){
+      state.liveReview[taskId] = now;
+      state.liveHints[taskId] = { kind: 'auto_review', since: now, at: now };
+    }else{
+      delete state.liveReview[taskId];
+      state.liveHints[taskId] = { kind: 'needs_review', stop: true, at: now };
+    }
+  }else if(evType === 'task.done' || evType === 'task.failed' || evType === 'task.cancelled' || evType === 'task.skipped' || evType === 'dispatch.failed'){
+    const map = { 'task.done': 'done', 'task.failed': 'failed', 'task.cancelled': 'cancelled', 'task.skipped': 'skipped', 'dispatch.failed': 'failed' };
+    const st = map[evType];
+    delete state.liveReview[taskId]; delete state.lockWaitSince[taskId];
+    state.liveHints[taskId] = { kind: st, stop: true, at: now };
+    optimistic = st;
+  }else if(evType === 'review.done' || evType === 'review.auto.accepted' || evType === 'review.auto.rejected' || evType === 'review.auto.deferred' || evType === 'task.requeued' || evType === 'task.retry'){
+    delete state.liveReview[taskId];
+    if(evType !== 'task.requeued' && evType !== 'task.retry') state.liveHints[taskId] = { kind: 'review_settled', stop: true, at: now };
+    else { delete state.liveHints[taskId]; optimistic = 'queued'; }
+  }else if(evType === 'dispatch.reply'){
+    delete state.liveReview[taskId];
+  }
+  if(optimistic && state.board && Array.isArray(state.board.tasks)){
+    const bt = state.board.tasks.find(x => x.id === taskId);
+    if(bt) bt.status = optimistic;
+  }
+  // 原地替换该任务在任务卡/抽屉/编队里的状态徽标，不动其它 DOM 节点
+  const sel = '[data-live-badge-for="' + String(taskId).replace(/"/g, '') + '"]';
+  document.querySelectorAll(sel).forEach(node => {
+    const bt = getTask(taskId);
+    if(bt) node.outerHTML = taskStatusBadgeHtml(bt);
+  });
+  if(typeof renderDag === 'function' && state.activeView === 'dag' && !state.dagDragging){
+    const curK = taskLiveKind(getTask(taskId));
+    const hasSvgLive = document.querySelector('[data-svg-live-tid="' + String(taskId).replace(/"/g, '') + '"]');
+    if((curK && !hasSvgLive) || (!curK && hasSvgLive)) renderDag();
+  }
+  if(state.activeView === 'fleet' && typeof renderLanes === 'function') renderLanes();
+}
+window.renderLiveStatus = renderLiveStatus;
+window.tickLiveStatus = tickLiveStatus;
+window.taskLiveKind = taskLiveKind;
+window.taskStatusBadgeHtml = taskStatusBadgeHtml;
+window.taskLiveSince = taskLiveSince;
+window.handleLiveSseHint = handleLiveSseHint;
+setInterval(tickLiveStatus, 1000);
+
 // ===== 轻量 Markdown 渲染（先转义再排版，安全） =====
 function mdRender(src){
   const blocks = [];
@@ -215,20 +404,24 @@ function mdRender(src){
   const inline = t => t
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
-  let out = '', list = null, para = [];
+  let out = '', list = null, para = [], bq = [];
   const flushP = () => { if(para.length){ out += '<p>' + inline(para.join('<br>')) + '</p>'; para = []; } };
   const flushL = () => { if(list){ out += '</' + list + '>'; list = null; } };
+  const flushB = () => { if(bq.length){ out += '<blockquote><p>' + inline(bq.join('<br>')) + '</p></blockquote>'; bq = []; } };
+  const flushAll = () => { flushP(); flushL(); flushB(); };
   const lines = s.split('\n');
   const parseCells = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   const isSepRow = (row) => /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(row);
   for(let idx = 0; idx < lines.length; idx++){
     const ln = lines[idx];
     let m;
-    if((m = ln.match(/^\u0000(\d+)\u0000$/))){ flushP(); flushL(); out += '<pre><code>' + esc(blocks[+m[1]]) + '</code></pre>'; continue; }
-    if((m = ln.match(/^\s{0,3}#{1,4}\s+(.+)$/))){ flushP(); flushL(); out += '<h3>' + inline(m[1]) + '</h3>'; continue; }
+    if((m = ln.match(/^\u0000(\d+)\u0000$/))){ flushAll(); out += '<pre><code>' + esc(blocks[+m[1]]) + '</code></pre>'; continue; }
+    if((m = ln.match(/^\s{0,3}(#{1,4})\s+(.+)$/))){ flushAll(); const lv = m[1].length <= 2 ? 2 : (m[1].length === 3 ? 3 : 4); out += '<h' + lv + '>' + inline(m[2]) + '</h' + lv + '>'; continue; }
+    // 引用块（> 开头连续行合并为一个 blockquote）
+    if((m = ln.match(/^\s{0,3}&gt;\s?(.*)$/))){ flushP(); flushL(); bq.push(m[1]); continue; }
     // GFM 表格解析
     if(ln.includes('|') && idx + 1 < lines.length && isSepRow(lines[idx + 1])){
-      flushP(); flushL();
+      flushAll();
       const ths = parseCells(ln);
       let tbl = '<div class="md-tbl-wrap"><table><thead><tr>' + ths.map(h => '<th>' + inline(h) + '</th>').join('') + '</tr></thead><tbody>';
       idx += 2;
@@ -242,12 +435,12 @@ function mdRender(src){
       out += tbl;
       continue;
     }
-    if((m = ln.match(/^\s*[-*•]\s+(.+)$/))){ flushP(); if(list !== 'ul'){ flushL(); out += '<ul>'; list = 'ul'; } out += '<li>' + inline(m[1]) + '</li>'; continue; }
-    if((m = ln.match(/^\s*\d+(?:[.)]\s+|、\s*)(.+)$/))){ flushP(); if(list !== 'ol'){ flushL(); out += '<ol>'; list = 'ol'; } out += '<li>' + inline(m[1]) + '</li>'; continue; }
-    if(!ln.trim()){ flushP(); flushL(); continue; }
-    flushL(); para.push(ln);
+    if((m = ln.match(/^\s*[-*•]\s+(.+)$/))){ flushP(); flushB(); if(list !== 'ul'){ flushL(); out += '<ul>'; list = 'ul'; } out += '<li>' + inline(m[1]) + '</li>'; continue; }
+    if((m = ln.match(/^\s*\d+(?:[.)]\s+|、\s*)(.+)$/))){ flushP(); flushB(); if(list !== 'ol'){ flushL(); out += '<ol>'; list = 'ol'; } out += '<li>' + inline(m[1]) + '</li>'; continue; }
+    if(!ln.trim()){ flushAll(); continue; }
+    flushL(); flushB(); para.push(ln);
   }
-  flushP(); flushL();
+  flushAll();
   return out;
 }
 function fmtTime(iso){
@@ -359,6 +552,25 @@ async function refresh(opts){
       needPresets ? api('/api/agents/cli-presets' + lq).catch(() => ({ presets: [] })) : Promise.resolve(null)
     ]);
     state.board = board;
+    // 清理已被权威 board 覆盖或超期的 SSE 临时活跃提示
+    const _nowMs = Date.now();
+    Object.keys(state.liveHints || {}).forEach(tid => {
+      const h = state.liveHints[tid];
+      if(!h || (_nowMs - h.at) > 15000){ delete state.liveHints[tid]; return; }
+      const bt = (board.tasks || []).find(t => t.id === tid);
+      if(!bt) return;
+      if(h.kind === 'done' || h.kind === 'failed' || h.kind === 'cancelled' || h.kind === 'skipped'){
+        if(bt.status === h.kind) delete state.liveHints[tid];
+      }else if(bt.status === h.kind || (h.kind === 'auto_review' && bt.status !== 'needs_review')) delete state.liveHints[tid];
+    });
+    Object.keys(state.liveReview || {}).forEach(tid => {
+      const bt = (board.tasks || []).find(t => t.id === tid);
+      if(!bt || bt.status !== 'needs_review') delete state.liveReview[tid];
+    });
+    Object.keys(state.lockWaitSince || {}).forEach(tid => {
+      const bt = (board.tasks || []).find(t => t.id === tid);
+      if(!bt || !bt.lock_waiting) delete state.lockWaitSince[tid];
+    });
     if(board && Array.isArray(board.projects)) state.projects = board.projects;
     if(state.activeProject !== 'all' && state.projects.length && !state.projects.some(p => p.id === state.activeProject)){
       state.activeProject = 'default';

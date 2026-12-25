@@ -32,9 +32,9 @@ function renderLocksView(){
       .slice(0, 12);
     if(ms) ms.textContent = `活跃持有 0 · 等锁 0 · 历史声明 ${histLocksAll.length}`;
     if(!histLocks.length){
-      matrixEl.innerHTML = '<div class="pf-empty">当前无活跃路径锁占用或等锁冲突，历史任务也未声明过路径锁。</div>';
+      matrixEl.innerHTML = '<div class="ui-empty pf-empty"><b>当前无活跃路径锁占用或等锁冲突</b><p>历史任务也未声明过路径锁；新建或派发带写入路径锁（locks）的任务后，此处会展示规范化锁定路径、持有任务与等锁队列。</p></div>';
     } else {
-      matrixEl.innerHTML = `<div style="color:var(--muted);font-size:12px;margin-bottom:8px">当前无活跃路径锁占用或等锁冲突，以下为最近声明过路径锁的历史任务记录：</div>
+      matrixEl.innerHTML = `<div class="lock-hist-note">当前无活跃路径锁占用或等锁冲突，以下为最近声明过路径锁的历史任务记录：</div>
       <table class="data-table"><thead><tr><th>任务</th><th>标题</th><th>执行者</th><th>状态</th><th>声明路径锁</th><th>最近更新</th></tr></thead><tbody>${
         histLocks.map(t => {
           const m = agentMeta(t.assignee);
@@ -137,7 +137,7 @@ function renderLocksView(){
   }
   const gs = $('#ganttSummary');
   if(!winTasks.length){
-    ganttEl.innerHTML = `<div class="pf-empty">「${WIN_LABEL[win]}」时间窗口内暂无执行记录。<br>可切换其他时间窗口（最近 2h / 今日 / 最近批次）查看。</div>`;
+    ganttEl.innerHTML = `<div class="ui-empty"><b>「${WIN_LABEL[win]}」时间窗口内暂无执行记录</b><p>当前窗口内没有已派发任务的起止跨度，可切换「最近 2h」「今日」或「最近批次」查看其它时间段的执行轨迹。</p></div>`;
     if(gs) gs.textContent = `任务 0 条 · ${WIN_LABEL[win]}`;
     return;
   }

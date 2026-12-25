@@ -11,6 +11,8 @@ function connectSSE(){
     try{
       const d = JSON.parse(ev.data || '{}');
       const pl = d.payload || {};
+      const liveTid = d.task_id || pl.task_id || pl.id || '';
+      if(liveTid && typeof handleLiveSseHint === 'function') handleLiveSseHint(ev.type, liveTid, pl);
       if(ev.type === 'plan.plain_reply' && pl.reply) pushBot(pl.reply, '最高指挥官');
       if(ev.type === 'plan.summarized') toast(`✦ 新结项战报已生成：${pl.title || pl.scope_id || ''}`, 'ok');
       if(ev.type === 'summary.pushed') toast(pl.ok ? `✦ 结项战报已自动推送（${pl.mode || ''}）` : `结项推送失败（${pl.mode || ''}）`, pl.ok ? 'ok' : 'err');
