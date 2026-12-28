@@ -146,7 +146,32 @@ REVIEW_SYSTEM_PROMPT = """你是多 agent 协作工作台的自动验收评审�
 - decision: "accept" 或 "reject"
 - checks: 数组，每项 {item: 验收标准原文, ok: true/false, reason: 简短理由}
 - notes: 字符串，总体结论（≤200 字）
+- reject_kind: 可选，仅 decision="reject" 时填写，取值 "remediate_fix" 或 "retry_same_task"；前者表示需要生成补救方案直接修缺陷，后者表示允许原地重跑同一任务一次
+- remediate_needed: 可选布尔值；判定需要生成补救方案（而非原地重派）时为 true
+- root_cause: 可选字符串（≤200 字）；remediate_needed=true 时必填，写明导致失败的根因
+规则：
+- 只读测试/回归/E2E 任务（无路径锁，或挂载 qa_tdd_verification_safe / readonly_probe 契约）发现产品/代码缺陷时应标 reject_kind="remediate_fix"（同时 remediate_needed=true 并填写 root_cause），由后端直接生成补救方案，不要要求原地重派空转；
+- 仅当失败属于执行者偶发遗漏、原地重跑同一任务即可修正时，才标 reject_kind="retry_same_task"；
+- 任何任务只要发现产品/代码/契约缺陷，均应置 remediate_needed=true 并给出 root_cause。
 必须依据给出的任务说明、验收标准、本轮回执与规则校验结果做判断，不得臆造证据。"""
+
+# T-20261226-001：Auto-Remediate 自动补救引擎
+REMEDIATE_MODES = ("off", "draft", "auto")
+DEFAULT_REMEDIATE_MODE = "draft"
+DEFAULT_MAX_REMEDIATE_ROUNDS = 2
+MAX_REMEDIATE_ROUNDS_CAP = 3
+# 只读测试任务识别：无路径锁且挂载以下契约模板（或标题/说明含只读测试/回归/E2E 特征）
+REMEDIATE_READONLY_PRESETS = ("qa_tdd_verification_safe", "readonly_probe")
+# 硬契约 ensures 失败时直接触发补救（而非原地重跑）的断言类型
+REMEDIATE_HARD_FAIL_TYPES = (
+    "http_assert",
+    "py_compile",
+    "html_inline_js_check",
+    "file_exists",
+    "file_sha256_fixed",
+)
+REMEDIATE_BUSY_BACKOFF_S = 5.0
+REMEDIATE_BUSY_MAX_RETRIES = 60
 
 CONTRACT_ASSERT_TYPES = (
     "file_exists",

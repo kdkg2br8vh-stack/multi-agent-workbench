@@ -106,7 +106,10 @@ const SSE_KINDS = ['agent.launched','coordinator.switched','dispatch.dispatching
   'task.unblocked','task.updated','plan.summarized','summary.pushed','settings.summary_push.updated',
   'scheduler.state.changed','task.routed','task.recovered','task.skipped','task.log','task.aborted',
   'task.contract_blocked','contract.created','contract.updated','contract.deleted',
-  'project.created','project.updated','project.deleted','memory.updated','memory.compiled'];
+  'project.created','project.updated','project.deleted','memory.updated','memory.compiled',
+  'remediate.settings.changed','remediate.triggered','remediate.plan.created','remediate.plan.draft','remediate.draft_created',
+  'remediate.auto_dispatched','remediate.budget_exhausted','remediate.downgraded','remediate.failed','remediate.busy_backoff',
+  'remediate.skipped','remediate.deduped'];
 
 const state = {
   projects: [],
@@ -127,6 +130,8 @@ const state = {
   agentModal: { editing: null, mode: 'cdp', mcpTools: [] },
   cliPresets: [],
   reviewMode: { mode: 'manual', max_auto_retries: 2 },
+  remediateSettings: { mode: 'draft', max_remediate_rounds: 2 },
+  remediateBusy: {},
   maxConcurrent: 4,
   taskLogs: {},
   summaryPush: { mode: 'off' },
@@ -307,11 +312,27 @@ function renderLiveStatus(kind, opts){
   const color = opts.color || st[1] || 'gray';
   return '<span class="pill ' + color + '"' + forAttr + ' data-live-static="' + esc(raw) + '">' + esc(label) + '</span>';
 }
+function taskRemediatePlanId(t){
+  if(!t) return '';
+  const atts = t.attempts || [];
+  for(let i = atts.length - 1; i >= 0; i--){
+    const rv = atts[i] && atts[i].review;
+    if(rv && (rv.remediate_plan_id || rv.decision === 'remediate_triggered')){
+      return String(rv.remediate_plan_id || '已触发');
+    }
+  }
+  const r = String(t.reason || '');
+  const m = r.match(/^remediate_triggered:\s*(\S+)/i);
+  return m ? m[1] : '';
+}
 function taskStatusBadgeHtml(t, opts){
   if(!t) return renderLiveStatus('idle', opts);
   const lk = taskLiveKind(t);
   const o = Object.assign({ forId: t.id }, opts || {});
   if(lk) return renderLiveStatus(lk, Object.assign(o, { since: taskLiveSince(t, lk) }));
+  if(t.status === 'rejected' && taskRemediatePlanId(t)){
+    return renderLiveStatus(t.status, Object.assign(o, { label: '已转补救', color: 'amber' }));
+  }
   const st = STATUS[t.status] || [t.status, 'gray'];
   return renderLiveStatus(t.status, Object.assign(o, { label: st[0], color: st[1] }));
 }
@@ -587,6 +608,7 @@ async function refresh(opts){
     state.launchers = (lres && lres.launchers) || {};
     if(board && board.review_mode && board.review_mode.mode) state.reviewMode = board.review_mode;
     if(board && board.summary_push && board.summary_push.mode) state.summaryPush = board.summary_push;
+    if(board && board.remediate_settings && board.remediate_settings.mode) state.remediateSettings = board.remediate_settings;
     state.schedulerPaused = !!(board && board.scheduler_paused);
     if(board && board.max_concurrent_running != null) state.maxConcurrent = Number(board.max_concurrent_running);
     renderMaxConcurrent();

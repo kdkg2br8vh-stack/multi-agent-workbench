@@ -24,6 +24,20 @@ function renderDrawer(){
   const lastAtt = atts.length ? atts[atts.length - 1] : null;
   const res = lastAtt && lastAtt.result ? lastAtt.result : null;
 
+  // T-20261226-002：自动补救状态（review 已含 remediate_plan_id 或 decision=remediate_triggered → 展示已触发状态条）
+  const remReview = (() => {
+    for(let i = atts.length - 1; i >= 0; i--){
+      const rv = atts[i] && atts[i].review;
+      if(rv && (rv.remediate_plan_id || rv.decision === 'remediate_triggered' || rv.decision === 'remediate_pending')) return rv;
+    }
+    return null;
+  })();
+  const remPlanId = String((remReview && remReview.remediate_plan_id) || t.remediate_plan_id || '');
+  const remPending = !!(remReview && remReview.decision === 'remediate_pending' && !remPlanId);
+  const remTriggered = !!remPlanId;
+  const remBusy = !!(state.remediateBusy && state.remediateBusy[tid]);
+  const canRemediate = ['failed','needs_review','rejected'].includes(t.status);
+
   $('#dMetaTop').innerHTML = `
     <span style="font-family:'Cascadia Mono',Consolas,monospace;font-size:12px;color:var(--muted);font-weight:600">${esc(t.id)}</span>
     ${taskStatusBadgeHtml(t)}
@@ -254,6 +268,36 @@ function renderDrawer(){
   const reviewHtml = t.status === 'needs_review' ? `
     <input class="review-notes" id="reviewNotes" placeholder="验收备注（可选）" value="${esc(state.reviewNotes[tid] || '')}">` : '';
 
+  // T-20261226-002：自动补救区块（已触发 → 状态条 + 一键跳转草案；未触发且 failed/needs_review/rejected → 生成修复方案按钮）
+  const remRound = Number((remReview && remReview.remediate_round) || 0) || 1;
+  const remRootCause = String((remReview && remReview.root_cause) || '').trim();
+  const remDraftReason = remReview && remReview.remediate_draft_reason ? String(remReview.remediate_draft_reason) : '';
+  const remModeText = remDraftReason === 'mode_draft' ? '草案待确认'
+    : remDraftReason === 'scheduler_paused' ? '调度暂停 · 已降级草案'
+    : remDraftReason === 'preflight_blocked' ? '预检阻断 · 已降级草案'
+    : remDraftReason === 'confirm_failed' ? '确认失败 · 已降级草案'
+    : (remReview && remReview.auto_dispatched) ? '已自动派发修复任务'
+    : (remReview && remReview.remediate_plan_state === 'clarifying') ? '待澄清'
+    : (remReview && remReview.remediate_plan_state === 'approved') ? '已确认'
+    : '草案待确认';
+  const remHtml = remTriggered ? `
+    <div class="sec" id="drawerRemediateSec">
+      <div class="sec-t"><span>自动补救</span><span class="pill amber">已触发补救</span></div>
+      <div class="rem-status-bar" id="remStatusBar">
+        <span class="rem-status-badge">⛨ 已触发自动补救 · 第 ${remRound} 轮</span>
+        <span class="rem-status-meta">${esc(remPlanId)} · ${esc(remModeText)}</span>
+        <button type="button" class="btn small rem-jump-btn" id="remJumpBtn" onclick="locateRemediatePlan('${esc(remPlanId)}')">查看补救草案</button>
+        ${remRootCause ? `<div class="rem-status-cause"><b>根因</b>${esc(remRootCause)}</div>` : ''}
+      </div>
+    </div>` : (canRemediate ? `
+    <div class="sec" id="drawerRemediateSec">
+      <div class="sec-t"><span>自动补救</span><span class="pill ${remPending ? 'amber' : 'gray'}">${remPending ? '排队重试中' : '可触发'}</span></div>
+      <div class="box rem-box">
+        <div class="rem-hint">${remPending ? '指挥官繁忙，补救方案生成已进入 5s 退避重试队列，稍后会自动完成。' : '将打包原任务书、失败回执 / 报错、契约与规则检查明细、评审 notes 与上游改动路径，生成自动补救修复方案。'}</div>
+        <button type="button" class="btn small rem-trigger-btn" id="drawerRemediateBtn" onclick="triggerTaskRemediate('${esc(t.id)}')" ${(remBusy || remPending) ? 'disabled' : ''} aria-busy="${remBusy ? 'true' : 'false'}">${remBusy ? '生成中…' : (remPending ? '方案生成排队中…' : '生成修复方案')}</button>
+      </div>
+    </div>` : '');
+
   $('#drawerBody').innerHTML = `
     <div class="sec">
       <div class="sec-t"><span>任务说明</span><span>${esc(t.created_by || '')}${t.plan_id ? ' · 方案 ' + esc(t.plan_id) : ''}</span></div>
@@ -261,6 +305,7 @@ function renderDrawer(){
     </div>
     ${depsHtml}
     ${recoverHtml}
+    ${remHtml}
     ${upstreamHtml}
     ${locksHtml}
     ${contractHtml}
@@ -403,5 +448,34 @@ window.cancelTask = async (tid) => {
     closeDrawer();
     await refresh();
   }catch(e){ toast('取消失败：' + e.message); }
+};
+
+// ===== T-20261226-002：抽屉「生成修复方案」一键触发（POST /api/tasks/{id}/remediate，防连击 + 成功后定位草案） =====
+window.triggerTaskRemediate = async (tid) => {
+  state.remediateBusy = state.remediateBusy || {};
+  if(state.remediateBusy[tid]) return;
+  state.remediateBusy[tid] = true;
+  if(state.selectedTaskId === tid) renderDrawer();
+  try{
+    const res = await api('/api/tasks/' + encodeURIComponent(tid) + '/remediate', { method:'POST', body:{} });
+    const pid = res && res.plan_id ? String(res.plan_id) : '';
+    if(pid && res.deduped) toast(`该轮次已触发过补救，已定位到草案 ${pid}`, 'ok');
+    else if(pid && res.triggered){
+      const extra = res.auto_dispatched ? '，已自动派发修复任务' : '（草案待确认）';
+      toast(`⛨ 已生成补救草案 ${pid} · 第 ${res.round || 1} 轮${extra}`, 'ok');
+    } else if(res && res.pending) toast('指挥官繁忙，补救方案已进入 5s 退避重试队列', 'ok');
+    else if(res && res.reason === 'budget_exhausted') toast('自动补救预算已耗尽，已转人工介入', 'err');
+    else toast('已提交自动补救触发请求');
+    await refresh();
+    if(pid){
+      closeDrawer(true);
+      if(typeof window.locateRemediatePlan === 'function') await window.locateRemediatePlan(pid);
+    }
+  }catch(e){
+    toast('生成修复方案失败：' + e.message, 'err');
+  }finally{
+    delete state.remediateBusy[tid];
+    if(state.selectedTaskId === tid) renderDrawer();
+  }
 };
 

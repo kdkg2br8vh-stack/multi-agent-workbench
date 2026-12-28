@@ -55,8 +55,10 @@ from workbench.config import (
     DEFAULT_COORDINATORS,
     DEFAULT_DATA_DIR,
     DEFAULT_MAX_AUTO_RETRIES,
+    DEFAULT_MAX_REMEDIATE_ROUNDS,
     DEFAULT_PROJECT_ID,
     DEFAULT_PROJECT_ROOT,
+    DEFAULT_REMEDIATE_MODE,
     DEFAULT_REVIEW_MODE,
     EVENT_FIELDS,
     HANDOFF_HEAD_CHARS,
@@ -65,10 +67,13 @@ from workbench.config import (
     LEGACY_AGENT_ID_MAP,
     MAX_AUTO_RETRIES_CAP,
     MAX_PLAN_TASKS,
+    MAX_REMEDIATE_ROUNDS_CAP,
     PINNED_DRIVER_PATH,
     PINNED_DRIVER_SHA256,
     PINNED_TOKEN_RE,
     PROJECT_ID_RE,
+    REMEDIATE_MODES,
+    REMEDIATE_READONLY_PRESETS,
     REPO_ROOT,
     REVIEW_MODES,
     REVIEW_SYSTEM_PROMPT,
@@ -1374,3 +1379,259 @@ class PlansMixin:
         self.emit("coordinator.updated", coordinator_id=coord_id, actor=actor,
                   payload={"enabled": bool(enabled), "fields": sorted(body.keys())})
         return {"active": self.get_active_coordinator_id(), "coordinator": pub}
+
+    # ------------------------------------------------------------------ auto-remediate (T-20261226-001)
+    def get_remediate_settings(self) -> dict:
+        """读取自动补救设置（meta 表持久化：mode / max_remediate_rounds，默认 draft / 2）。"""
+        with self.lock:
+            mode = str(self._meta_get("remediate_mode") or DEFAULT_REMEDIATE_MODE).strip().lower()
+            raw_rounds = self._meta_get("max_remediate_rounds")
+        if mode not in REMEDIATE_MODES:
+            mode = DEFAULT_REMEDIATE_MODE
+        try:
+            rounds = int(raw_rounds) if raw_rounds is not None and str(raw_rounds).strip() != "" else DEFAULT_MAX_REMEDIATE_ROUNDS
+        except Exception:
+            rounds = DEFAULT_MAX_REMEDIATE_ROUNDS
+        rounds = max(0, min(MAX_REMEDIATE_ROUNDS_CAP, rounds))
+        return {"mode": mode, "max_remediate_rounds": rounds}
+
+    def set_remediate_settings(self, body: dict, actor: str = "user") -> dict:
+        if not isinstance(body, dict):
+            raise WorkbenchError("body must be an object", 400)
+        old = self.get_remediate_settings()
+        mode = str(body.get("mode") or old["mode"]).strip().lower()
+        if mode not in REMEDIATE_MODES:
+            raise WorkbenchError("invalid remediate mode: %r (allowed: %s)" % (mode, list(REMEDIATE_MODES)), 400)
+        if "max_remediate_rounds" in body and body.get("max_remediate_rounds") is not None:
+            try:
+                rounds = int(body["max_remediate_rounds"])
+            except Exception:
+                raise WorkbenchError("max_remediate_rounds must be an integer", 400)
+            if rounds < 0 or rounds > MAX_REMEDIATE_ROUNDS_CAP:
+                raise WorkbenchError("max_remediate_rounds out of range 0..%d" % MAX_REMEDIATE_ROUNDS_CAP, 400)
+        else:
+            rounds = old["max_remediate_rounds"]
+        with self.lock:
+            self._meta_set("remediate_mode", mode)
+            self._meta_set("max_remediate_rounds", str(rounds))
+        new = self.get_remediate_settings()
+        self.emit("remediate.settings.changed", actor=str(actor or "user"), payload={"from": old, "to": new})
+        return new
+
+    @staticmethod
+    def _is_readonly_test_task(task) -> bool:
+        """只读测试任务判定：无路径锁，且挂载 qa_tdd_verification_safe / readonly_probe 契约，或标题/说明属只读测试/回归/E2E。"""
+        if not isinstance(task, dict):
+            return False
+        locks = task.get("locks")
+        if locks is None and "locks_json" in task:
+            try:
+                locks = json.loads(task.get("locks_json") or "[]")
+            except Exception:
+                locks = []
+        if isinstance(locks, str):
+            locks = [locks] if locks.strip() else []
+        if not isinstance(locks, (list, tuple)):
+            locks = []
+        if any(str(p or "").strip() for p in locks):
+            return False
+        spec = task.get("contracts")
+        if spec is None and "contracts_json" in task:
+            try:
+                spec = json.loads(task.get("contracts_json") or "{}")
+            except Exception:
+                spec = {}
+        if isinstance(spec, str):
+            try:
+                spec = json.loads(spec)
+            except Exception:
+                spec = {}
+        spec = spec if isinstance(spec, dict) else {}
+        preset = str(spec.get("preset_id") or "").strip().lower()
+        if preset in REMEDIATE_READONLY_PRESETS:
+            return True
+        text = ("%s %s" % (str(task.get("title") or ""), str(task.get("brief") or ""))).lower()
+        for kw in ("只读测试", "只读核验", "只读探测", "只读回归", "只读对账", "回归测试", "端到端测试", "e2e", "readonly", "read-only", "read_only", "readonly_probe"):
+            if kw in text:
+                return True
+        return False
+
+    def _remediate_chain_root(self, row) -> str:
+        """定位同一根任务链的 root_task_id：若任务属于 auto_remediate 补救方案，沿用该方案记录的根任务。"""
+        if not isinstance(row, dict):
+            return ""
+        pid = row.get("plan_id")
+        if pid:
+            with self.lock:
+                p = self._plan_row(pid)
+            if p and str(p.get("source") or "") == "auto_remediate" and p.get("root_task_id"):
+                return str(p["root_task_id"])
+        return str(row.get("id") or "")
+
+    def _remediate_used_rounds(self, root_task_id: str) -> int:
+        """同一根任务链已累计消耗的补救轮次（按已创建的 auto_remediate 方案最大轮次计）。"""
+        if not root_task_id:
+            return 0
+        with self.lock:
+            r = self.conn.execute(
+                "SELECT MAX(remediate_round) AS m FROM plans WHERE source='auto_remediate' AND root_task_id=?",
+                (root_task_id,),
+            ).fetchone()
+        try:
+            return int(r["m"] or 0) if r else 0
+        except Exception:
+            return 0
+
+    def _build_remediate_fault_context(self, task, attempt, root_cause="", notes="", checks=None, contract_checks=None) -> dict:
+        """自动打包故障上下文：原任务书 + 失败回执/报错 + 契约与规则检查明细 + 评审 notes + 同草案上游改动路径。"""
+        task = task if isinstance(task, dict) else {}
+        attempt = attempt if isinstance(attempt, dict) else {}
+        res = attempt.get("result") if isinstance(attempt.get("result"), dict) else {}
+        raw_reply = str(res.get("raw_reply") or "")
+        if len(raw_reply) > 3000:
+            raw_reply = raw_reply[:3000] + "...(truncated)"
+        summary = str(res.get("summary") or "")
+        if len(summary) > 2000:
+            summary = summary[:2000] + "...(truncated)"
+        cchecks = contract_checks if isinstance(contract_checks, list) else []
+        rchecks = checks if isinstance(checks, list) else []
+        failed_contract = [c for c in cchecks if isinstance(c, dict) and c.get("ok") is False]
+        failed_rules = [c for c in rchecks if isinstance(c, dict) and c.get("ok") is False]
+        upstream = []
+        pid = task.get("plan_id")
+        try:
+            with self.lock:
+                if pid:
+                    rows = [dict(r) for r in self.conn.execute(
+                        "SELECT id,title,status,locks_json,assignee,plan_id FROM tasks "
+                        "WHERE plan_id=? AND id<>? ORDER BY created_at ASC, id ASC",
+                        (pid, task.get("id")),
+                    ).fetchall()]
+                else:
+                    rows = []
+                    for d in (task.get("deps") or []):
+                        r = self._task_row(str(d))
+                        if r:
+                            rows.append({k: r.get(k) for k in ("id", "title", "status", "locks_json", "assignee", "plan_id")})
+            for r in rows:
+                try:
+                    lk = json.loads(r.get("locks_json") or "[]")
+                except Exception:
+                    lk = []
+                if lk or r.get("status") in ("done", "accepted"):
+                    upstream.append({"task_id": r["id"], "title": r.get("title") or "",
+                                     "status": r.get("status") or "", "assignee": r.get("assignee") or "",
+                                     "changed_paths": lk})
+        except Exception:
+            upstream = []
+        att_no = int(attempt.get("attempt_no") or 0) or 1
+        rc = str(root_cause or "").strip() or str(notes or "").strip() or (
+            "任务 %s 第 %d 轮未通过验收" % (task.get("id"), att_no))
+        return {
+            "task_id": task.get("id"),
+            "attempt_no": att_no,
+            "root_cause": rc[:400],
+            "task": {
+                "id": task.get("id"), "title": task.get("title") or "",
+                "brief": str(task.get("brief") or "")[:4000],
+                "acceptance": task.get("acceptance") or [],
+                "contracts": task.get("contracts") or {},
+                "locks": task.get("locks") or [],
+                "assignee": task.get("assignee") or "",
+                "project_id": task.get("project_id") or DEFAULT_PROJECT_ID,
+                "plan_id": pid or "",
+            },
+            "failed_receipt": {
+                "summary": summary, "raw_reply": raw_reply,
+                "evidence": res.get("evidence") or [],
+                "reason": task.get("reason") or "",
+                "attempt_state": attempt.get("state") or "",
+                "error": attempt.get("error") or "",
+            },
+            "failed_contract_checks": failed_contract,
+            "failed_rule_checks": failed_rules,
+            "contract_checks": cchecks,
+            "rule_checks": rchecks,
+            "review_notes": str(notes or "")[:1000],
+            "upstream_changed_paths": upstream,
+        }
+
+    def _render_remediate_goal(self, ctx: dict, round_no: int) -> str:
+        task = ctx.get("task") or {}
+        fr = ctx.get("failed_receipt") or {}
+        lines = [
+            "【Auto-Remediate 自动补救 · 第 %d 轮】原任务 %s（第 %d 轮）未通过验收，请生成最小修复方案。"
+            % (int(round_no), task.get("id"), int(ctx.get("attempt_no") or 1)),
+            "根因摘要：%s" % (ctx.get("root_cause") or ""),
+            "原任务标题：%s" % (task.get("title") or ""),
+            "原任务说明：%s" % (task.get("brief") or "（无）"),
+            "验收标准：%s" % json.dumps(task.get("acceptance") or [], ensure_ascii=False)[:1200],
+            "挂载契约：%s" % json.dumps(task.get("contracts") or {}, ensure_ascii=False)[:800],
+            "路径锁：%s" % json.dumps(task.get("locks") or [], ensure_ascii=False),
+            "失败回执摘要：%s" % (fr.get("summary") or "（无）"),
+            "失败回执原文（截断）：%s" % (fr.get("raw_reply") or "（无）"),
+            "失败原因：%s" % (fr.get("reason") or "（无）"),
+            "未通过的契约断言：%s" % json.dumps(
+                [{k: c.get(k) for k in ("type", "detail", "target", "ok")} for c in (ctx.get("failed_contract_checks") or [])[:12]],
+                ensure_ascii=False),
+            "未通过的规则检查：%s" % json.dumps((ctx.get("failed_rule_checks") or [])[:12], ensure_ascii=False),
+            "评审 notes：%s" % (ctx.get("review_notes") or "（无）"),
+            "同草案上游改动路径：%s" % json.dumps((ctx.get("upstream_changed_paths") or [])[:12], ensure_ascii=False),
+            "要求：只修复导致失败的产品/代码/契约缺陷，不修改既有契约断言与验收标准；"
+            "输出可执行修复任务列表（tasks），每项给出 temp_id/title/brief/acceptance/assignee/locks/contracts。",
+        ]
+        return "\n".join(lines)
+
+    @staticmethod
+    def _remediate_preflight_blocked(pf) -> bool:
+        """preflight 是否阻断自动派发：存在离线执行者 / 未分配执行者 / 依赖成环。"""
+        if not isinstance(pf, dict):
+            return True
+        if not pf.get("ok", True):
+            return True
+        if pf.get("offline_assignees"):
+            return True
+        for w in (pf.get("warnings") or []):
+            ws = str(w)
+            if "环" in ws or "未分配执行者" in ws:
+                return True
+        return False
+
+    def _create_remediate_plan(self, task: dict, ctx: dict, round_no: int, root_task_id: str, actor: str = "system") -> dict:
+        """调用当前指挥官生成 source='auto_remediate' 的补救方案，并回写方案元数据。"""
+        goal = self._render_remediate_goal(ctx, round_no)
+        body = {
+            "goal": goal,
+            "project_id": task.get("project_id") or DEFAULT_PROJECT_ID,
+            "constraints": {
+                "auto_remediate": True,
+                "source": "auto_remediate",
+                "source_task_id": task.get("id"),
+                "root_task_id": root_task_id,
+                "remediate_round": int(round_no),
+                "root_cause": ctx.get("root_cause") or "",
+            },
+        }
+        plan = self.request_plan(body, actor=actor)
+        if not isinstance(plan, dict) or not plan.get("id"):
+            raise WorkbenchError("remediate plan not created", 502, {"result": plan})
+        pid = plan["id"]
+        now = now_iso()
+        with self.lock:
+            self.conn.execute(
+                "UPDATE plans SET source='auto_remediate', source_task_id=?, root_task_id=?, remediate_round=?, "
+                "remediate_attempt_no=?, root_cause=?, updated_at=? WHERE id=?",
+                (task.get("id"), root_task_id, int(round_no), int(ctx.get("attempt_no") or 0),
+                 str(ctx.get("root_cause") or "")[:400], now, pid),
+            )
+            self.conn.commit()
+            plan = self._plan_to_dict(self._plan_row(pid))
+        self.emit("remediate.plan.created", plan_id=pid, task_id=task.get("id"),
+                  attempt_no=ctx.get("attempt_no"), actor=actor,
+                  payload={"plan_state": plan.get("state"), "round": int(round_no),
+                           "root_task_id": root_task_id, "source_task_id": task.get("id"),
+                           "root_cause": str(ctx.get("root_cause") or "")[:400],
+                           "items": len(plan.get("items") or []),
+                           "questions": plan.get("questions") or [],
+                           "coordinator_id": plan.get("coordinator_id")})
+        return plan

@@ -40,7 +40,8 @@ function healthDetailZh(detail, online){
   if(d.includes('adapter not implemented')) return '尚未接入该通道适配器（占位保留）';
   if(d.includes('timed out') || d.includes('timeout')) return '桥接服务连接超时（未启动或端口未监听）';
   if(d.includes('bridge unreachable')) return '桥接服务不可达（未启动或端口未监听）';
-  if(d.includes('connection refused') || d.includes('actively refused')) return '桥接服务拒绝连接（端口未监听）';
+  if(d.includes('connection refused') || d.includes('actively refused') || d.includes('winerror 10061') || raw.includes('积极拒绝')) return '桥接服务未启动（端口未监听）';
+  if(d.includes('cdp unreachable')) return 'CDP 调试端口未开启（未启动或未带调试参数）';
   if(d.includes('target_dialog_busy')) return '目标窗口正忙，暂不可派发';
   if(/[\u4e00-\u9fff]/.test(raw)) return raw;
   return online ? '运行正常' : '桥接服务不可用';
@@ -70,6 +71,7 @@ function renderLanes(){
     const channel = ag.channel || def.channel || '';
     const mode = ag.mode || def.mode || 'builtin';
     const isBuiltin = !!ag.builtin || !!def.builtin;
+    const canLaunch = isBuiltin || !!(state.launchers && state.launchers[aid]) || !!(def.config && String(def.config.launch_cmd || '').trim());
     const cnt = ag.counts || {};
     const total = (cnt.total != null) ? cnt.total : ((b.tasks || []).filter(t => t.assignee === aid).length);
     const done = (cnt.done != null) ? cnt.done : ((b.tasks || []).filter(t => t.assignee === aid && (t.status === 'done' || t.status === 'accepted')).length);
@@ -93,7 +95,7 @@ function renderLanes(){
         <div><b>${q.length}</b>排队</div>
       </div>
       <div class="fc-acts">
-        ${!online && isBuiltin ? `<button class="btn small primary" ${state.launching[aid] ? 'disabled' : ''} onclick="launchAgent('${esc(aid)}')">${state.launching[aid] ? '启动中…' : '⚡ 桥模式启动'}</button>` : ''}
+        ${!online && canLaunch ? `<button class="btn small primary" ${state.launching[aid] ? 'disabled' : ''} onclick="launchAgent('${esc(aid)}')">${state.launching[aid] ? '启动中…' : '⚡ 桥模式启动'}</button>` : ''}
         <button class="btn small" onclick="probeBridges()">探活</button>
         <button class="btn small" onclick="openAgentModal('${esc(aid)}')">配置</button>
         ${isBuiltin ? '' : `<button class="btn small danger" onclick="deleteAgent('${esc(aid)}')">删除</button>`}
@@ -228,8 +230,11 @@ window.launchAgent = async (aid, allowRestart) => {
 window.launchAllOffline = async () => {
   const targets = agentOrder().filter(aid => {
     const ag = state.board && state.board.agents && state.board.agents[aid];
+    const def = agentDef(aid) || {};
     const lc = state.launchers[aid];
-    return ag && ag.builtin && !ag.online && lc && lc.exe_exists;
+    const hasLc = !!(lc && lc.exe_exists);
+    const hasCmd = !!(def.config && String(def.config.launch_cmd || '').trim());
+    return ag && !ag.online && (hasLc || hasCmd);
   });
   if(!targets.length){
     toast('当前没有可一键启动的离线单元（已在线或尚未配置 .exe 路径）');

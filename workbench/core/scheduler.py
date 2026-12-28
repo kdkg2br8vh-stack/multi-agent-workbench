@@ -286,11 +286,12 @@ class SchedulerMixin:
             self._lock_wait_sig.pop(task_id, None)
 
     def tick(self):
-        """调度一拍：① 轮询 running 任务拿回执；② 对空闲泳道派发 queued 任务；③ 处理自动验收队列。"""
+        """调度一拍：① 轮询 running 任务拿回执；② 对空闲泳道派发 queued 任务；③ 处理自动验收队列；④ 处理补救退避队列。"""
         with self._tick_lock:
             self._tick_poll()
             self._tick_dispatch()
             self._tick_review()
+            self._tick_remediate()
 
     def _tick_poll(self):
         with self.lock:
@@ -319,6 +320,7 @@ class SchedulerMixin:
             if not isinstance(r, dict):
                 r = {"state": "running"}
             state = r.get("state")
+            failed_remediate = None
             with self.lock:
                 t = self._task_row(tid)
                 if not t or t["status"] != "running" or int(t["current_attempt"] or 0) != attempt_no:
@@ -339,6 +341,8 @@ class SchedulerMixin:
                     self.emit("task.failed", task_id=tid, attempt_no=attempt_no, actor="system",
                               payload={"reason": "bridge_error"})
                     self._last_poll.pop(key, None)
+                    # T-20261226-001：任务进入 failed（非取消/非纯桥断连）→ 自动补救入口（锁外执行）
+                    failed_remediate = (tid, attempt_no, "bridge_error", detail)
                 else:
                     if self._attempt_age_s(att) > self.dispatch_timeout_s:
                         now = now_iso()
@@ -352,6 +356,12 @@ class SchedulerMixin:
                         self.emit("task.failed", task_id=tid, attempt_no=attempt_no, actor="system",
                                   payload={"reason": "timeout"})
                         self._last_poll.pop(key, None)
+                        failed_remediate = (tid, attempt_no, "timeout", "")
+            if failed_remediate:
+                try:
+                    self._auto_remediate_failed_task(*failed_remediate)
+                except Exception:
+                    traceback.print_exc()
 
     def _build_upstream_context(self, deps) -> list:
         """T-20261222-009 / T-20261223-001（v4 P0）：结构化接力信封。
@@ -617,6 +627,7 @@ class SchedulerMixin:
             if not isinstance(res, dict):
                 res = {"ok": False, "error": "bad send result"}
             ok = bool(res.get("ok"))
+            send_failed_info = None
             with self.lock:
                 t2 = self._task_row(t["id"])
                 if not t2 or t2["status"] != "dispatching" or int(t2["current_attempt"] or 0) != attempt_no:
@@ -648,6 +659,12 @@ class SchedulerMixin:
                               payload={"dispatch_id": dispatch_id, "reason": "send_failed", "detail": err})
                     self.emit("task.failed", task_id=t2["id"], attempt_no=attempt_no, actor="scheduler",
                               payload={"reason": "send_failed", "detail": err})
+                    send_failed_info = (t2["id"], attempt_no, "send_failed", str(err))
+            if send_failed_info:
+                try:
+                    self._auto_remediate_failed_task(*send_failed_info)
+                except Exception:
+                    traceback.print_exc()
 
     # ------------------------------------------------------------------ health / board
     def _agent_health(self, aid: str, fresh: bool = False) -> dict:
@@ -730,6 +747,7 @@ class SchedulerMixin:
             "bridges": bridges,
             "coordinator": self.coordinator_status(),
             "review_mode": self.get_review_mode(),
+            "remediate_settings": self.get_remediate_settings(),
             "scheduler_paused": self.get_scheduler_state()["paused"],
             "max_concurrent_running": self.get_scheduler_state()["max_concurrent_running"],
             "counts": counts,
@@ -831,6 +849,7 @@ class SchedulerMixin:
             "coordinator": active_coord,
             "coordinators": coordinators,
             "review_mode": self.get_review_mode(),
+            "remediate_settings": self.get_remediate_settings(),
             "summary_push": self.get_summary_push(),
             "scheduler_paused": self.get_scheduler_state()["paused"],
             "max_concurrent_running": self.get_scheduler_state()["max_concurrent_running"],

@@ -172,6 +172,10 @@ class Core(
         self._probe_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="wb-probe")
         self._review_queue: list = []       # 自动验收待处理队列 (task_id, attempt_no, source)
         self._review_lock = threading.Lock()
+        self._remediate_queue: list = []    # T-20261226-001：补救方案生成待重试队列（指挥官繁忙 5s 退避）
+        self._remediate_lock = threading.Lock()
+        self._remediate_busy: dict = {}     # (task_id, attempt_no) → 连续繁忙退避次数（最多 60）
+        self._remediate_inflight: set = set()
         self._lock_wait_sig: dict = {}      # task_id → 上次审计的 lock_holders 签名（去重不刷屏）
         self._lock_wait_lock = threading.Lock()
         self._contract_block_sig: dict = {}  # task_id → 上次审计的 requires 失败签名（去重不刷屏）

@@ -215,12 +215,21 @@ function renderPlanCard(p){
     if(p.state === 'approved') body += renderPlanSummaryBar(p);
   }
 
+  const isRem = p.source === 'auto_remediate';
+  const remRound = Number(p.remediate_round || 0) || 1;
+  const remSrcTid = String(p.source_task_id || '');
+  const remBanner = isRem ? `
+      <div class="rem-plan-banner">
+        <button type="button" class="rem-plan-badge" onclick="event.stopPropagation();openSourceTaskDrawer('${esc(remSrcTid)}')" title="点击打开来源任务 ${esc(remSrcTid || '')} 的检视抽屉">⛨ 自动补救草案 · 第 ${remRound} 轮 · 源自 ${esc(remSrcTid || '未知任务')}</button>
+        <div class="rem-plan-cause"><b>根因</b>${esc(p.root_cause || '（未记录根因）')}</div>
+      </div>` : '';
   const canCollapse = (p.state === 'approved' || p.state === 'rejected');
   const collapsed = canCollapse && !state.expandedPlans[p.id];
-  const cardCls = cls + (collapsed ? ' collapsed' : '');
+  const cardCls = cls + (isRem ? ' auto-remediate' : '') + (collapsed ? ' collapsed' : '');
   const toggleAttr = canCollapse ? `onclick="togglePlanExpand('${esc(p.id)}')"` : '';
   return `
-    <div class="${cardCls}">
+    <div class="${cardCls}" id="plan-card-${esc(p.id)}">
+      ${remBanner}
       <div class="plan-top hd ${canCollapse ? 'collapsible' : ''}" ${toggleAttr}>
         <div style="display:flex;align-items:center;gap:8px;min-width:0">
           <b>方案草案 ${esc(p.id)}</b>
@@ -240,6 +249,45 @@ function renderPlanCard(p){
       </div>
     </div>`;
 }
+// ===== T-20261226-002：自动补救草案定位 / 来源任务抽屉跳转 =====
+window.locateRemediatePlan = async (pid) => {
+  if(!pid) return;
+  let p = getPlan(pid);
+  if(!p){
+    try{ await refresh({ fresh:true }); }catch(e){}
+    p = getPlan(pid);
+  }
+  if(!p){ toast('未找到补救草案 ' + pid + '（可能已不在当前项目看板）', 'err'); return; }
+  const drawerEl = document.querySelector('#drawer');
+  if(drawerEl && drawerEl.classList.contains('on') && typeof closeDrawer === 'function') closeDrawer(true);
+  hiddenPlans.delete(String(pid));
+  saveHiddenPlans();
+  state.expandedPlans[pid] = true;
+  if(typeof switchView === 'function') switchView('commander');
+  else renderMsgs();
+  renderMsgs();
+  const el = document.getElementById('plan-card-' + pid);
+  if(el){
+    try{ el.scrollIntoView({ behavior:'smooth', block:'center' }); }catch(e){ el.scrollIntoView(); }
+    el.classList.remove('rem-flash');
+    void el.offsetWidth;
+    el.classList.add('rem-flash');
+    setTimeout(() => el.classList.remove('rem-flash'), 2000);
+  }
+};
+window.openSourceTaskDrawer = async (tid) => {
+  const id = String(tid || '').trim();
+  if(!id){ toast('该补救草案未记录来源任务', 'err'); return; }
+  let t = getTask(id);
+  if(!t){
+    try{ await refresh({ fresh:true }); }catch(e){}
+    t = getTask(id);
+  }
+  if(!t){ toast('来源任务 ' + id + ' 不在当前项目看板中', 'err'); return; }
+  if(typeof window.openDrawer === 'function') window.openDrawer(id);
+  else toast('任务检视抽屉尚未就绪，请稍后重试', 'err');
+};
+
 window.togglePlanExpand = (pid) => {
   state.expandedPlans[pid] = !state.expandedPlans[pid];
   state.preflight.planId = pid;

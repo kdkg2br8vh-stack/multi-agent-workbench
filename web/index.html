@@ -51,6 +51,39 @@
     </div>
 
     <div class="top-actions">
+      <div class="policy-wrap">
+        <button class="btn policy-btn" id="policyBtn" onclick="togglePolicyPop()" title="策略快捷调整（点击展开）" aria-haspopup="true" aria-expanded="false"><span class="p-dot" aria-hidden="true"></span><span class="p-label">策略</span></button>
+        <div class="policy-pop" id="policyPop" role="dialog" aria-label="策略快捷调整">
+          <div class="policy-sec">
+            <div class="policy-hd"><span>验收模式</span><span class="policy-sub" id="popRmRetry">重试上限 2</span></div>
+            <div class="rm-tabs" id="popRmTabs">
+              <button class="rm-tab" data-mode="manual" onclick="setReviewMode('manual')">人工验收</button>
+              <button class="rm-tab" data-mode="rule" onclick="setReviewMode('rule')">规则自动</button>
+              <button class="rm-tab" data-mode="coordinator" onclick="setReviewMode('coordinator')">指挥官全自动</button>
+            </div>
+          </div>
+          <div class="policy-sep"></div>
+          <div class="policy-sec">
+            <div class="policy-hd"><span>结项外推</span><span class="policy-sub" id="popSpNow">关闭</span></div>
+            <div class="rm-tabs" id="popSpTabs">
+              <button class="rm-tab" data-mode="off" onclick="setSummaryPush('off')">关闭</button>
+              <button class="rm-tab" data-mode="coordinator" onclick="setSummaryPush('coordinator')">指挥官</button>
+              <button class="rm-tab" data-mode="agent-1" onclick="setSummaryPush('agent-1')">Agent-1</button>
+              <button class="rm-tab" data-mode="both" onclick="setSummaryPush('both')">双端</button>
+            </div>
+          </div>
+          <div class="policy-sep"></div>
+          <div class="policy-sec" id="remPolicySec">
+            <div class="policy-hd"><span>自动补救</span><span class="policy-sub" id="remRoundsHint">最多自愈 2 轮</span></div>
+            <div class="rm-tabs" id="remTabs">
+              <button class="rm-tab" data-mode="off" onclick="setRemediateMode('off')" title="关闭自动补救：失败任务按原有验收/重试流程处理">关闭</button>
+              <button class="rm-tab" data-mode="draft" onclick="setRemediateMode('draft')" title="失败后自动生成橙色补救草案，需操作员确认后才派发">出草案</button>
+              <button class="rm-tab" data-mode="auto" onclick="setRemediateMode('auto')" title="自动确认并派发补救任务；暂停/待澄清/预检阻断时自动降级为草案">自动修</button>
+            </div>
+            <div class="policy-note" id="remPolicyDesc">出草案：失败后生成修复方案，待你确认派发</div>
+          </div>
+        </div>
+      </div>
       <button class="btn sched-btn" id="schedPauseBtn" onclick="toggleSchedulerPause()" title="急停：暂停 queued 任务派发（在途任务仍照常轮询与验收）">⏸ 暂停派发</button>
       <button class="btn icon-btn" id="refreshBtn" title="手动刷新任务板与探活">↻</button>
       <button class="btn icon-btn" id="themeBtn" title="切换 曜石青铜 / 羊皮卷轴 主题">📜</button>

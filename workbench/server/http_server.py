@@ -23,6 +23,9 @@
     POST   /api/review/{task_id}            {decision: accept|reject, notes?}
     GET    /api/settings/review-mode        自动验收设置（mode / max_auto_retries，meta 持久化）
     PUT    /api/settings/review-mode        热更新自动验收设置
+    GET    /api/settings/remediate          Auto-Remediate 自动补救设置（mode / max_remediate_rounds）
+    PUT    /api/settings/remediate          热更新自动补救设置
+    POST   /api/tasks/{id}/remediate        人工触发自动补救（生成 source=auto_remediate 补救方案）
     GET    /api/coordinators
     PUT    /api/coordinators/active         {id}
     PUT    /api/coordinators/{id}           热更新档案（阶段 D）
@@ -342,9 +345,22 @@ class WBHandler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._json(500, {"error": "internal", "detail": str(e)})
 
+    def _drain_request_body(self, max_bytes: int = 5 * 1024 * 1024):
+        """拒绝请求（如 CSRF 403）前把已声明的请求体读净，避免服务端带未读数据关闭连接触发 RST（WinError 10053）。"""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except Exception:
+            n = 0
+        if 0 < n <= max_bytes:
+            try:
+                self.rfile.read(n)
+            except Exception:
+                pass
+
     def _check_origin(self):
         origin = (self.headers.get("Origin") or "").strip()
         if origin and origin not in ALLOWED_ORIGINS:
+            self._drain_request_body()
             raise WorkbenchError("forbidden origin: %s" % origin, 403)
 
     def do_POST(self):
@@ -512,6 +528,8 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, self.server.launchers.list_status(fresh=fresh))
         if segs == ["api", "settings", "review-mode"]:
             return self._json(200, core.get_review_mode())
+        if segs == ["api", "settings", "remediate"]:
+            return self._json(200, core.get_remediate_settings())
         if segs == ["api", "settings", "scheduler"]:
             return self._json(200, core.get_scheduler_state())
         if segs == ["api", "settings", "summary-push"]:
@@ -659,6 +677,12 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200, core.recover_task(segs[2], body, actor=actor))
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "tasks" and segs[3] == "manual-receipt":
             return self._json(200, core.manual_receipt(segs[2], body, actor=actor))
+        if len(segs) == 4 and segs[0] == "api" and segs[1] == "tasks" and segs[3] == "remediate":
+            # T-20261226-001：人工触发自动补救（POST /api/tasks/{id}/remediate）
+            return self._json(200, core.trigger_remediate_for_task(
+                segs[2], actor=actor, manual=True,
+                root_cause=str((body or {}).get("root_cause") or (body or {}).get("reason") or ""),
+                notes=str((body or {}).get("notes") or "")))
         if segs == ["api", "plans", "request"]:
             return self._json(200, core.request_plan(body, actor=actor))
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "plans" and segs[3] == "preflight":
@@ -681,11 +705,16 @@ class WBHandler(BaseHTTPRequestHandler):
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "summaries" and segs[3] == "push":
             return self._json(200, core.push_summary(summary_id=segs[2], mode=body.get("mode"), actor=actor, is_test=False))
         if len(segs) == 4 and segs[0] == "api" and segs[1] == "agents" and segs[3] == "launch":
+            wait_s = float(body.get("wait_s", 10.0))
             code, res = self.server.launchers.launch(
                 segs[2],
                 allow_restart=bool(body.get("allow_restart", False)),
-                wait_s=float(body.get("wait_s", 10.0)),
+                wait_s=wait_s,
             )
+            if code == 404 and res.get("status") == "unknown_agent":
+                ad = getattr(core, "_agent_defs", {}).get(segs[2])
+                if isinstance(ad, dict) and str(ad.get("mode") or "").lower() == "cdp":
+                    code, res = self.server.launchers.launch_custom_cdp(ad, wait_s=wait_s)
             if res.get("ok"):
                 try:
                     core.emit("agent.launched", actor=actor, payload={"agent": segs[2], "status": res.get("status"), "bridge_ready": res.get("bridge_ready")})
@@ -731,6 +760,8 @@ class WBHandler(BaseHTTPRequestHandler):
             return self._json(200 if res.get("ok") else 404, res)
         if segs == ["api", "settings", "review-mode"]:
             return self._json(200, core.set_review_mode(body, actor=actor))
+        if segs == ["api", "settings", "remediate"]:
+            return self._json(200, core.set_remediate_settings(body, actor=actor))
         if segs == ["api", "settings", "scheduler"]:
             return self._json(200, core.set_scheduler_settings(body, actor=actor))
         if segs == ["api", "settings", "summary-push"]:

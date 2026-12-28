@@ -65,6 +65,39 @@ function connectSSE(){
         const rs = (pl.reasons || []).slice(0, 2).join('; ');
         toast(`⛔ 契约拦截：${btid} 未通过 requires 门禁${rs ? ' · ' + rs : ''}`, 'err');
       }
+      // ===== T-20261226-002：自动补救 SSE 实时联动（toast + 看板/草案流刷新由末尾 scheduleRefresh 触发） =====
+      if(ev.type === 'remediate.plan.draft' || ev.type === 'remediate.draft_created'){
+        const rpid = pl.remediate_plan_id || pl.plan_id || d.plan_id || '';
+        toast(`⛨ 自动补救草案已生成：${rpid} · 第 ${pl.remediate_round || pl.round || 1} 轮（待确认派发）`, 'ok');
+      }
+      if(ev.type === 'remediate.auto_dispatched'){
+        const rpid = pl.remediate_plan_id || pl.plan_id || d.plan_id || '';
+        const nt = Array.isArray(pl.tasks) ? pl.tasks.length : 0;
+        toast(`⛨ 自动补救已自动派发：${rpid} · ${nt} 项修复任务（第 ${pl.remediate_round || pl.round || 1} 轮）`, 'ok');
+      }
+      if(ev.type === 'remediate.triggered'){
+        const rtid = d.task_id || pl.task_id || '';
+        const rpid = pl.remediate_plan_id || pl.plan_id || d.plan_id || '';
+        toast(`⛨ 已触发自动补救：${rtid} → ${rpid}（第 ${pl.remediate_round || 1} 轮）`);
+      }
+      if(ev.type === 'remediate.budget_exhausted'){
+        const rtid = pl.root_task_id || d.task_id || pl.task_id || '';
+        toast(`⛨ 自动补救预算耗尽：根任务 ${rtid} 已用 ${pl.used_rounds == null ? '?' : pl.used_rounds}/${pl.max_remediate_rounds == null ? '?' : pl.max_remediate_rounds} 轮，转人工介入`, 'err');
+      }
+      if(ev.type === 'remediate.downgraded'){
+        const rsMap = { scheduler_paused:'调度已暂停', questions:'方案待澄清', preflight_blocked:'预检阻断', confirm_failed:'确认失败' };
+        toast(`⛨ 自动补救 auto 档已降级为草案：${rsMap[pl.reason] || pl.reason || '条件不满足'}`, 'err');
+      }
+      if(ev.type === 'remediate.failed'){
+        toast(`⛨ 自动补救生成失败：${pl.reason || '未知原因'}，已转人工介入`, 'err');
+      }
+      if(ev.type === 'remediate.busy_backoff' && Number(pl.retry || 1) === 1){
+        toast('⛨ 指挥官繁忙，自动补救方案 5s 后自动重试', 'err');
+      }
+      if(ev.type === 'remediate.settings.changed' && pl.to && pl.to.mode){
+        state.remediateSettings = pl.to;
+        if(typeof renderRemediatePolicy === 'function') renderRemediatePolicy();
+      }
       if((ev.type === 'memory.updated' || ev.type === 'memory.compiled') && state.activeView === 'memory'){
         loadProjectMemory();
       }

@@ -482,3 +482,37 @@
     .live-shimmer-svg.lv-blue{fill:var(--live-blue-base)}
     .live-shimmer-svg.lv-amber{fill:var(--live-amber-base)}
   }
+
+  /* ===== T-20261226-002：自动补救草案卡（琥珀橙 · 暗/亮双主题 WCAG AA） ===== */
+  .plan.auto-remediate{border-color:var(--amber-bd)}
+  .plan.auto-remediate .plan-top{background:linear-gradient(90deg,var(--amber-bg),transparent 88%);border-bottom-color:var(--amber-bd)}
+  .plan.auto-remediate .plan-top b{color:var(--text)}
+  .rem-plan-banner{
+    display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;
+    padding:10px 14px;border-bottom:1px solid var(--amber-bd);
+    background:linear-gradient(90deg,var(--amber-bg),var(--surface-subtle) 78%);
+  }
+  .rem-plan-badge{
+    display:inline-flex;align-items:center;gap:6px;
+    padding:4px 11px;border-radius:3px;border:1px solid var(--amber);
+    background:var(--amber-bg);color:var(--amber);
+    font-family:var(--font-sans);font-size:12px;font-weight:700;line-height:1.5;letter-spacing:.02em;
+    cursor:pointer;white-space:nowrap;max-width:100%;
+  }
+  .rem-plan-badge:hover{filter:brightness(1.1);text-decoration:underline;text-underline-offset:2px}
+  .rem-plan-badge:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+  .rem-plan-cause{flex:1 1 240px;min-width:0;font-size:12px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere;word-break:break-word}
+  .rem-plan-cause b{color:var(--amber);font-weight:700;margin-right:5px}
+  .plan.rem-flash{animation:remPlanFlash 1.9s ease-out}
+  @keyframes remPlanFlash{
+    0%{box-shadow:0 0 0 0 var(--amber-bd)}
+    35%{box-shadow:0 0 0 4px var(--amber-bd)}
+    100%{box-shadow:0 0 0 0 transparent}
+  }
+  @media (max-width:960px){
+    .rem-plan-banner{padding:8px 10px}
+    .rem-plan-badge{white-space:normal;overflow-wrap:anywhere}
+  }
+  @media (prefers-reduced-motion: reduce){
+    .plan.rem-flash{animation:none !important}
+  }

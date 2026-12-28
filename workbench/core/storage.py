@@ -157,6 +157,12 @@ class StorageMixin:
                   task_map TEXT NOT NULL DEFAULT '{}',
                   reason TEXT,
                   thread_id TEXT,
+                  source TEXT NOT NULL DEFAULT '',
+                  source_task_id TEXT,
+                  root_task_id TEXT,
+                  remediate_round INTEGER NOT NULL DEFAULT 0,
+                  remediate_attempt_no INTEGER NOT NULL DEFAULT 0,
+                  root_cause TEXT,
                   created_at TEXT NOT NULL,
                   updated_at TEXT NOT NULL,
                   confirmed_at TEXT,
@@ -198,6 +204,19 @@ class StorageMixin:
             pcols = {r[1] for r in self.conn.execute("PRAGMA table_info(plans)").fetchall()}
             if "project_id" not in pcols:
                 self.conn.execute("ALTER TABLE plans ADD COLUMN project_id TEXT NOT NULL DEFAULT 'default'")
+            # T-20261226-001：Auto-Remediate 自动补救方案元数据（旧库自动兼容迁移）
+            if "source" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+            if "source_task_id" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN source_task_id TEXT")
+            if "root_task_id" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN root_task_id TEXT")
+            if "remediate_round" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN remediate_round INTEGER NOT NULL DEFAULT 0")
+            if "remediate_attempt_no" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN remediate_attempt_no INTEGER NOT NULL DEFAULT 0")
+            if "root_cause" not in pcols:
+                self.conn.execute("ALTER TABLE plans ADD COLUMN root_cause TEXT")
             scols = {r[1] for r in self.conn.execute("PRAGMA table_info(summaries)").fetchall()}
             if "project_id" not in scols:
                 self.conn.execute("ALTER TABLE summaries ADD COLUMN project_id TEXT NOT NULL DEFAULT 'default'")
@@ -527,6 +546,12 @@ class StorageMixin:
             "reason": row["reason"],
             "thread_id": row["thread_id"],
             "project_id": row.get("project_id") or DEFAULT_PROJECT_ID,
+            "source": row.get("source") or "",
+            "source_task_id": row.get("source_task_id"),
+            "root_task_id": row.get("root_task_id"),
+            "remediate_round": int(row.get("remediate_round") or 0),
+            "remediate_attempt_no": int(row.get("remediate_attempt_no") or 0),
+            "root_cause": row.get("root_cause") or "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "confirmed_at": row["confirmed_at"],

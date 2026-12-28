@@ -43,6 +43,7 @@ function renderTop(){
   renderReviewMode();
   renderSummaryPush();
   renderPolicyBadge();
+  renderRemediatePolicy();
 }
 
 // ===== T-20261222-010：顶栏急停开关（暂停/恢复派发） =====
@@ -83,28 +84,102 @@ function renderPolicyBadge(){
   if(!btn) return;
   const rmMap = { manual:'人工', rule:'规则', coordinator:'自动' };
   const spMap = { off:'推关', coordinator:'推指', nizi:'推逆', both:'推双' };
+  const remMap = { off:'关闭', draft:'出草案', auto:'自动修' };
   const rm = (state.reviewMode && state.reviewMode.mode) || 'manual';
   const sp = (state.summaryPush && state.summaryPush.mode) || 'off';
-  btn.title = `验收模式：${rmMap[rm] || rm} · 结项外推：${spMap[sp] || sp}（点击调整）`;
+  const remS = state.remediateSettings || { mode:'draft', max_remediate_rounds:2 };
+  const rem = remS.mode || 'draft';
+  const rounds = remS.max_remediate_rounds == null ? 2 : remS.max_remediate_rounds;
+  btn.title = `验收模式：${rmMap[rm] || rm} · 结项外推：${spMap[sp] || sp} · 自动补救：${remMap[rem] || rem}（最多自愈 ${rounds} 轮）（点击调整）`;
+  btn.setAttribute('aria-label', btn.title);
 }
 window.togglePolicyPop = (force) => {
   const pop = $('#policyPop');
   if(!pop) return;
   const next = typeof force === 'boolean' ? force : !pop.classList.contains('on');
   pop.classList.toggle('on', next);
+  const btn = $('#policyBtn');
+  if(btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
 };
 document.addEventListener('click', (e) => {
   const pop = $('#policyPop');
   if(pop && pop.classList.contains('on') && !e.target.closest('.policy-wrap')){
     pop.classList.remove('on');
+    const btn = $('#policyBtn');
+    if(btn) btn.setAttribute('aria-expanded', 'false');
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if(e.key === 'Escape'){
+    const pop = $('#policyPop');
+    if(pop && pop.classList.contains('on')){
+      pop.classList.remove('on');
+      const btn = $('#policyBtn');
+      if(btn) btn.setAttribute('aria-expanded', 'false');
+    }
   }
 });
 
+// ===== T-20261226-002：顶栏策略气泡 · 自动补救三档开关（关闭 off / 出草案 draft / 自动修 auto） =====
+const REMEDIATE_MODE_LABEL = { off:'关闭', draft:'出草案', auto:'自动修' };
+const REMEDIATE_MODE_DESC = {
+  off: '关闭：失败任务仍按原有验收 / 重试流程处理',
+  draft: '出草案：失败后生成修复方案，待你确认派发',
+  auto: '自动修：通过预检自动确认并派发补救任务'
+};
+function renderRemediatePolicy(){
+  const rs = state.remediateSettings || { mode:'draft', max_remediate_rounds:2 };
+  const mode = REMEDIATE_MODE_LABEL[rs.mode] ? rs.mode : 'draft';
+  document.querySelectorAll('#remTabs .rm-tab').forEach(el => {
+    const on = el.dataset.mode === mode;
+    el.classList.toggle('on', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const hint = $('#remRoundsHint');
+  if(hint) hint.textContent = '最多自愈 ' + (rs.max_remediate_rounds == null ? 2 : rs.max_remediate_rounds) + ' 轮';
+  const desc = $('#remPolicyDesc');
+  if(desc) desc.textContent = REMEDIATE_MODE_DESC[mode] || REMEDIATE_MODE_DESC.draft;
+  const popSp = $('#popSpNow');
+  if(popSp){
+    const sp = (state.summaryPush && state.summaryPush.mode) || 'off';
+    const spNames = { off:'关闭', coordinator:'指挥官', 'agent-1':'Agent-1', both:'双端' };
+    popSp.textContent = spNames[sp] || sp;
+  }
+  renderPolicyBadge();
+}
+async function setRemediateMode(mode){
+  if(!REMEDIATE_MODE_LABEL[mode]){ toast('未知补救模式：' + mode, 'err'); return; }
+  const box = $('#remTabs');
+  if(box) box.querySelectorAll('button').forEach(b => b.disabled = true);
+  const cur = state.remediateSettings || { mode:'draft', max_remediate_rounds:2 };
+  const rounds = cur.max_remediate_rounds == null ? 2 : Number(cur.max_remediate_rounds);
+  try{
+    const res = await api('/api/settings/remediate', { method:'PUT', body:{ mode, max_remediate_rounds: rounds } });
+    state.remediateSettings = res && res.mode ? res : { mode, max_remediate_rounds: rounds };
+    renderRemediatePolicy();
+    toast('自动补救已切换为「' + (REMEDIATE_MODE_LABEL[mode] || mode) + '」并持久化（最多自愈 ' + state.remediateSettings.max_remediate_rounds + ' 轮）', 'ok');
+    await refresh();
+  }catch(e){
+    toast('切换自动补救失败：' + e.message, 'err');
+    await refresh();
+  }finally{
+    if(box) box.querySelectorAll('button').forEach(b => b.disabled = false);
+    renderRemediatePolicy();
+  }
+}
+window.renderRemediatePolicy = renderRemediatePolicy;
+window.setRemediateMode = setRemediateMode;
+
 function renderSummaryPush(){
   const sp = state.summaryPush || { mode:'off' };
-  document.querySelectorAll('#spTabs .rm-tab').forEach(el => {
+  document.querySelectorAll('#spTabs .rm-tab, #popSpTabs .rm-tab').forEach(el => {
     el.classList.toggle('on', el.dataset.mode === sp.mode);
   });
+  const popSp = $('#popSpNow');
+  if(popSp){
+    const spNames = { off:'关闭', coordinator:'指挥官', 'agent-1':'Agent-1', both:'双端' };
+    popSp.textContent = spNames[sp.mode] || sp.mode || '关闭';
+  }
   const btn = $('#spTestBtn');
   if(btn){
     btn.disabled = (sp.mode === 'off');
@@ -145,11 +220,13 @@ async function testSummaryPush(){
 
 function renderReviewMode(){
   const rm = state.reviewMode || { mode:'manual', max_auto_retries:2 };
-  document.querySelectorAll('#rmTabs .rm-tab').forEach(el => {
+  document.querySelectorAll('#rmTabs .rm-tab, #popRmTabs .rm-tab').forEach(el => {
     el.classList.toggle('on', el.dataset.mode === rm.mode);
   });
   const retry = $('#rmRetry');
   if(retry) retry.textContent = '重试上限 ' + (rm.max_auto_retries == null ? 2 : rm.max_auto_retries);
+  const popRetry = $('#popRmRetry');
+  if(popRetry) popRetry.textContent = '重试上限 ' + (rm.max_auto_retries == null ? 2 : rm.max_auto_retries);
 }
 async function setReviewMode(mode){
   if(!['manual','rule','coordinator'].includes(mode)){ toast('未知验收模式：' + mode); return; }

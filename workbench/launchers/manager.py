@@ -18,6 +18,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import shlex
 import subprocess
 import time
 import urllib.request
@@ -366,5 +367,108 @@ class LauncherManager:
                 f"{s['name']} 已按桥模式（{bridge_mode}）启动并就绪"
                 if ready
                 else f"已发起 {s['name']} 桥模式启动（{bridge_mode}，PID {proc.pid}），窗口仍在初始化，稍后自动变绿"
+            ),
+        }
+
+    def launch_custom_cdp(self, agent_def: dict[str, Any], wait_s: float = 10.0) -> tuple[int, dict[str, Any]]:
+        """为未内置在 launchers.json 中、但配置了 config.launch_cmd 的自定义 CDP Agent 提供桥模式启动。"""
+        self._status_cache = None
+        aid = str(agent_def.get("id") or "")
+        name = str(agent_def.get("name") or aid)
+        cfg = agent_def.get("config") if isinstance(agent_def.get("config"), dict) else {}
+        cdp_url = str(cfg.get("cdp") or cfg.get("cdp_url") or "").strip().rstrip("/")
+        bridge_url = (cdp_url + "/json/version") if cdp_url else ""
+        bridge_mode = cdp_url or "CDP"
+
+        if bridge_url and _probe_http(bridge_url, timeout=1.2):
+            return 200, {
+                "ok": True,
+                "id": aid,
+                "status": "already_online",
+                "bridge_ready": True,
+                "bridge_mode": bridge_mode,
+                "detail": f"{name} 已在桥模式（{bridge_mode}）在线运行",
+            }
+
+        raw_cmd = str(cfg.get("launch_cmd") or "").strip()
+        if not raw_cmd:
+            return 400, {
+                "ok": False,
+                "id": aid,
+                "status": "no_launch_cmd",
+                "detail": f"{name} 未配置启动命令（请在「配置 → 启动命令 launch_cmd」中填写可执行文件或启动脚本路径）",
+            }
+
+        try:
+            tokens = [t.strip('"') for t in shlex.split(raw_cmd, posix=False) if t.strip()]
+        except Exception as e:
+            return 400, {"ok": False, "id": aid, "status": "invalid_launch_cmd", "detail": f"启动命令解析失败：{e}"}
+        if not tokens:
+            return 400, {"ok": False, "id": aid, "status": "no_launch_cmd", "detail": f"{name} 启动命令为空"}
+
+        exe_tok, rest = tokens[0], tokens[1:]
+        if not os.path.isabs(exe_tok):
+            from workbench.config import REPO_ROOT
+            cand = os.path.join(str(REPO_ROOT), exe_tok)
+            if os.path.isfile(cand):
+                exe_tok = cand
+        if os.path.isabs(exe_tok) and not os.path.isfile(exe_tok):
+            return 400, {
+                "ok": False,
+                "id": aid,
+                "status": "exe_not_found",
+                "exe": exe_tok,
+                "detail": f"未找到 {name} 启动目标：{exe_tok}",
+            }
+
+        ext = os.path.splitext(exe_tok)[1].lower()
+        if ext in (".cmd", ".bat"):
+            cmd = ["cmd.exe", "/c", exe_tok] + rest
+            flags = DETACHED_FLAGS | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            cmd = [exe_tok] + rest
+            flags = DETACHED_FLAGS
+
+        env = os.environ.copy()
+        env.pop("ELECTRON_RUN_AS_NODE", None)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=os.path.dirname(exe_tok) if os.path.isfile(exe_tok) else None,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+        except Exception as e:
+            return 500, {
+                "ok": False,
+                "id": aid,
+                "status": "spawn_failed",
+                "error": str(e),
+                "detail": f"启动 {name} 失败：{e}",
+            }
+
+        deadline = time.time() + max(1.0, min(float(wait_s), 20.0))
+        ready = False
+        while time.time() < deadline:
+            time.sleep(0.6)
+            if bridge_url and _probe_http(bridge_url, timeout=1.0):
+                ready = True
+                break
+
+        return 200, {
+            "ok": True,
+            "id": aid,
+            "status": "started" if ready else "starting",
+            "pid": proc.pid,
+            "bridge_mode": bridge_mode,
+            "bridge_ready": ready,
+            "detail": (
+                f"{name} 已按桥模式（{bridge_mode}）启动并就绪"
+                if ready
+                else f"已发起 {name} 桥模式启动（{bridge_mode}，PID {proc.pid}），窗口仍在初始化，稍后自动变绿"
             ),
         }

@@ -16,6 +16,15 @@ from tests.test_adapters import (
     test_generic_mcp_adapter,
     test_nizi_adapter_readonly,
 )
+from tests.test_auto_remediate import (
+    test_remediate_busy_backoff_and_cap,
+    test_remediate_contract_assertion_split,
+    test_remediate_guards_budget_dedup_pause,
+    test_remediate_manual_http_and_failed_entries,
+    test_remediate_readonly_review_no_spin,
+    test_remediate_retry_same_task_once_then_force,
+    test_remediate_settings_and_modes,
+)
 from tests.test_contracts import (
     test_contract_verification_engine,
     test_generic_project_contracts,
@@ -92,6 +101,13 @@ TESTS = [
     ("uploads_and_attachments", test_uploads_and_attachments),
     ("security_hardening", test_security_hardening),
     ("review_busy_retry_and_midstream_guards", test_review_busy_retry_and_midstream_guards),
+    ("remediate_settings_and_modes", test_remediate_settings_and_modes),
+    ("remediate_readonly_review_no_spin", test_remediate_readonly_review_no_spin),
+    ("remediate_retry_same_task_once_then_force", test_remediate_retry_same_task_once_then_force),
+    ("remediate_contract_assertion_split", test_remediate_contract_assertion_split),
+    ("remediate_guards_budget_dedup_pause", test_remediate_guards_budget_dedup_pause),
+    ("remediate_manual_http_and_failed_entries", test_remediate_manual_http_and_failed_entries),
+    ("remediate_busy_backoff_and_cap", test_remediate_busy_backoff_and_cap),
 ]
 
 
