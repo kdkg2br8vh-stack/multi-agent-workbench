@@ -78,6 +78,15 @@ async function connect(cdp) {
   const ws = new WebSocket(main.webSocketDebuggerUrl);
   const pending = new Map();
   let seq = 0;
+  let closedErr = null;
+  const rejectAllPending = (err) => {
+    const e = err instanceof Error ? err : new Error(String(err || "cdp-ws-closed"));
+    if (!closedErr) closedErr = e;
+    for (const p of pending.values()) {
+      try { p.reject(e); } catch { /* noop */ }
+    }
+    pending.clear();
+  };
   ws.addEventListener("message", (ev) => {
     let m;
     try { m = JSON.parse(ev.data); } catch { return; }
@@ -87,15 +96,33 @@ async function connect(cdp) {
       m.error ? p.reject(new Error(JSON.stringify(m.error))) : p.resolve(m.result);
     }
   });
+  // 持久绑定 close/error：连接建立后持续有效，断连立即 reject 全部在途请求，杜绝静默退出
+  ws.addEventListener("close", (ev) => {
+    const why = `code=${ev && ev.code != null ? ev.code : "?"}${ev && ev.reason ? " reason=" + ev.reason : ""}`;
+    rejectAllPending(new Error(`cdp-ws-closed: ${why}`));
+  });
+  ws.addEventListener("error", (ev) => {
+    const detail = (ev && (ev.message || (ev.error && ev.error.message))) || "websocket error";
+    rejectAllPending(new Error(`cdp-ws-closed: ${detail}`));
+  });
   await new Promise((res, rej) => {
     ws.addEventListener("open", res, { once: true });
     ws.addEventListener("error", () => rej(new Error("CDP WebSocket connect failed")), { once: true });
   });
-  const send = (method, params = {}) => new Promise((res, rej) => {
-    const id = ++seq;
-    pending.set(id, { resolve: res, reject: rej });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
+  const send = (method, params = {}) => {
+    if (closedErr) return Promise.reject(closedErr);
+    if (ws.readyState !== 1) return Promise.reject(new Error(`cdp-ws-closed: readyState=${ws.readyState}`));
+    return new Promise((res, rej) => {
+      const id = ++seq;
+      pending.set(id, { resolve: res, reject: rej });
+      try {
+        ws.send(JSON.stringify({ id, method, params }));
+      } catch (e) {
+        pending.delete(id);
+        rej(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  };
   const evalJs = async (expr) => {
     const r = await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true });
     if (r.exceptionDetails) throw new Error("page eval error: " + String(r.exceptionDetails.exception?.description || "").slice(0, 200));
@@ -252,6 +279,7 @@ async function main() {
     c = await connect(args.cdp);
   } catch (e) {
     process.stdout.write(JSON.stringify({ ok: false, error: e.message }) + "\n");
+    process.exitCode = 2;
     return;
   }
   try {
@@ -422,8 +450,10 @@ async function main() {
       return;
     }
     process.stdout.write(JSON.stringify({ ok: false, error: "unknown cmd: " + args.cmd }) + "\n");
+    process.exitCode = 2;
   } catch (e) {
     process.stdout.write(JSON.stringify({ ok: false, error: e.message }) + "\n");
+    process.exitCode = 2;
   } finally {
     c.close();
   }
@@ -431,5 +461,5 @@ async function main() {
 
 main().catch((e) => {
   process.stdout.write(JSON.stringify({ ok: false, error: e && e.message ? e.message : String(e) }) + "\n");
-  process.exitCode = 0;
+  process.exitCode = 2;
 });

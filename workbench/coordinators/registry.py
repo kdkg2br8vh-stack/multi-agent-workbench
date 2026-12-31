@@ -135,9 +135,12 @@ def extract_json_object(text):
     if not isinstance(text, str):
         raise ValueError("not text")
     s = text.strip()
-    m = re.search(r"```(?:json)?\s*(.*?)```", s, re.S)
-    if m:
-        s = m.group(1).strip()
+    for m in re.finditer(r"```(?:json)?\s*(.*?)```", s, re.S):
+        cand = m.group(1).strip()
+        if cand:
+            obj = _try_loads_dict(cand)
+            if obj is not None:
+                return obj
     obj = _try_loads_dict(s)
     if obj is not None:
         return obj
