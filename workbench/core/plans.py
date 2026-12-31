@@ -124,6 +124,9 @@ class PlansMixin:
     @staticmethod
     def _verifier_label(task: dict) -> str:
         if task.get("status") == "skipped":
+            rsn = str(task.get("reason") or "")
+            if rsn.startswith("resolved_by_remediate:"):
+                return "自动补救放行(%s)" % rsn.split(":", 1)[1].strip()
             return "人工跳过(skip_unblock)"
         attempts = task.get("attempts") or []
         if not attempts:
@@ -366,8 +369,9 @@ class PlansMixin:
             return {"summary": s, "created": False}
 
     def _maybe_summarize(self, done_task_id: str):
-        """终态统一钩子：plan 全终态（done/skipped/cancelled 且 ≥1 done）→ plan 总结；无 plan_id 批次全清 → batch 总结。幂等。"""
+        """终态统一钩子：plan 全终态（done/skipped/cancelled 且 ≥1 done）→ plan 总结（若为 auto_remediate 方案并自动放行原失败源任务）；无 plan_id 批次全清 → batch 总结。幂等。"""
         created_summary = None
+        unblock_source_id = None
         try:
             with self.lock:
                 t = self._task_row(done_task_id)
@@ -390,11 +394,45 @@ class PlansMixin:
                         "SELECT * FROM tasks WHERE plan_id=? ORDER BY created_at ASC, id ASC",
                         (plan_id,)).fetchall()
                     statuses = [r["status"] for r in rows]
-                    if rows and all(s in TERMINAL for s in statuses) and "done" in statuses:
+                    has_resolved = ("done" in statuses) or any(
+                        r["status"] == "skipped" and str(r["reason"] or "").startswith("resolved_by_remediate:")
+                        for r in rows
+                    )
+                    if rows and all(s in TERMINAL for s in statuses) and has_resolved:
                         res = self.summarize_plan(plan_id, force=False, actor="system",
                                                   trigger_task_id=done_task_id)
                         if res.get("created") and res.get("summary"):
                             created_summary = res["summary"]
+                        # 自动补救方案全部验收收口后，自动放行原失败/打回源任务以解锁下游 DAG
+                        p_row = self._plan_row(plan_id)
+                        if p_row and str(p_row.get("source") or "") == "auto_remediate":
+                            src_id = str(p_row.get("source_task_id") or "").strip()
+                            src = self._task_row(src_id) if src_id else None
+                            if src and src["status"] in ("failed", "rejected", "needs_review"):
+                                now = now_iso()
+                                old_st = src["status"]
+                                reason = "resolved_by_remediate: %s" % plan_id
+                                self.conn.execute(
+                                    "UPDATE tasks SET status='skipped', reason=?, updated_at=? WHERE id=?",
+                                    (reason, now, src_id),
+                                )
+                                src_att = int(src.get("current_attempt") or 0)
+                                if src_att > 0 and self._attempt_row(src_id, src_att):
+                                    self.conn.execute(
+                                        "UPDATE attempts SET state='skipped', updated_at=? WHERE task_id=? AND attempt_no=? "
+                                        "AND state IN ('needs_review','failed','rejected')",
+                                        (now, src_id, src_att),
+                                    )
+                                self.conn.commit()
+                                self.emit("task.recovered", task_id=src_id, attempt_no=src_att, plan_id=plan_id, actor="system",
+                                          payload={"action": "auto_remediate_unblock", "note": reason,
+                                                   "from_status": old_st, "to_status": "skipped"})
+                                self.emit("task.skipped", task_id=src_id, attempt_no=src_att, plan_id=plan_id, actor="system",
+                                          payload={"note": reason, "from_status": old_st, "remediate_plan_id": plan_id})
+                                self.emit("remediate.source_unblocked", task_id=src_id, plan_id=plan_id, actor="system",
+                                          payload={"source_task_id": src_id, "remediate_plan_id": plan_id,
+                                                   "from_status": old_st, "trigger_task_id": done_task_id})
+                                unblock_source_id = src_id
                 else:
                     # 无 plan_id：该项目内无在途任务才聚合本项目本批新完成的任务
                     active = self.conn.execute(
@@ -414,6 +452,15 @@ class PlansMixin:
                                                               project_id=proj_id)
                             if created and s:
                                 created_summary = s
+            if unblock_source_id:
+                try:
+                    self._unblock_dependents(unblock_source_id)
+                except Exception:
+                    pass
+                try:
+                    self._maybe_summarize(unblock_source_id)
+                except Exception:
+                    pass
             if created_summary is not None:
                 push_mode = self.get_summary_push().get("mode", "off")
                 if push_mode in ("coordinator", "agent-1", "both"):
@@ -573,6 +620,12 @@ class PlansMixin:
         if project_id and project_id != "all" and project_id in self._project_defs:
             p = self._project_defs[project_id]
             snap["project"] = {"id": p["id"], "name": p["name"], "root_dir": p["root_dir"]}
+            try:
+                mem_snip = wb_memory.build_commander_memory_snippet(p.get("root_dir") or "")
+                if mem_snip:
+                    snap["project_memory"] = mem_snip
+            except Exception:
+                pass
         return snap
 
     def _ingest_coordinator_result(self, coord_id: str, res) -> tuple:
@@ -843,7 +896,7 @@ class PlansMixin:
             "clarifications": answers,
             "previous_questions": prev_questions,
             "previous_summary": row.get("summary") or "",
-            "board": self._board_snapshot(),
+            "board": self._board_snapshot(project_id=row.get("project_id")),
             "constraints": self._dynamic_constraints(body.get("constraints")),
         }
         res = self._coordinator_request(coord, req)

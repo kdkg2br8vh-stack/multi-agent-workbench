@@ -527,7 +527,57 @@ def test_remediate_manual_http_and_failed_entries():
         cur_ce = core.get_task(t_ce["id"])
         assert cur_ce["status"] == "failed", cur_ce["status"]
         assert not [x for x in _remediate_plans(core) if x["source_task_id"] == t_ce["id"]], "桥连接类失败不得触发补救"
-        return "GET/PUT remediate+board/health 暴露; 人工 POST 触发+幂等+404/409; timeout 触发; send_failed/连接类排除; 执行器报错触发"
+
+        # ---- 补救方案全部验收通过后自动放行原失败任务并解锁下游依赖
+        t_src = core.create_task({"title": "会被补救替代的原任务", "assignee": "agent-3", "acceptance": ["ok"]})
+        t_down = core.create_task({"title": "下游依赖任务", "assignee": "agent-3", "deps": [t_src["id"]], "acceptance": ["ok"]})
+        assert core.get_task(t_down["id"])["status"] == "blocked"
+        core.tick()
+        att_src = core.get_task(t_src["id"])["attempts"][-1]
+        mock.replies[att_src["dispatch_id"]] = {"state": "error", "detail": "agent crashed: RuntimeError"}
+        core.tick()
+        assert core.get_task(t_src["id"])["status"] == "failed"
+        rplans = [x for x in _remediate_plans(core) if x["source_task_id"] == t_src["id"]]
+        assert len(rplans) == 1, rplans
+        rpid = rplans[0]["id"]
+        c_res = core.confirm_plan(rpid, {})
+        rem_tids = [x["id"] for x in (c_res.get("tasks") or [])]
+        assert rem_tids, c_res
+        # 执行补救任务并验收通过
+        core.set_review_mode({"mode": "rule", "max_auto_retries": 0})
+        for rtid in rem_tids:
+            core.tick()
+            ratt = core.get_task(rtid)["attempts"][-1]
+            mock.set_reply(ratt["dispatch_id"], "验收回执完成 PASS 修复通过")
+            core.tick()
+            if core.get_task(rtid)["status"] == "needs_review":
+                core.review_task(rtid, {"decision": "accept", "notes": "remediate ok"})
+            assert core.get_task(rtid)["status"] == "done", core.get_task(rtid)
+        src_after = core.get_task(t_src["id"])
+        down_after = core.get_task(t_down["id"])
+        assert src_after["status"] == "skipped" and "resolved_by_remediate:" in (src_after.get("reason") or ""), src_after
+        assert down_after["status"] in ("queued", "running", "done"), down_after
+        assert "remediate.source_unblocked" in _ev_kinds(core)
+        # 取消已解锁的 t_down 以释放 agent-3 泳道给后续保活测试
+        if down_after["status"] in ("queued", "running"):
+            core.patch_task(t_down["id"], {"action": "cancel"})
+
+        # ---- 活跃保活：generating=True 超过 idle_timeout 不误杀，静默卡死则超时
+        core.dispatch_timeout_s = 3600.0
+        core.dispatch_idle_timeout_s = 0.05
+        t_alive = core.create_task({"title": "长耗时活跃任务", "assignee": "agent-3", "acceptance": ["ok"]})
+        core.tick()
+        att_al = core.get_task(t_alive["id"])["attempts"][-1]
+        mock.replies[att_al["dispatch_id"]] = {"state": "running", "generating": True, "detail": "generating"}
+        time.sleep(0.08)
+        core.tick()
+        assert core.get_task(t_alive["id"])["status"] == "running", "活跃生成中不得被 idle 超时误杀"
+        mock.replies[att_al["dispatch_id"]] = {"state": "running", "generating": False, "detail": "silent"}
+        core.tick()
+        time.sleep(0.08)
+        core.tick()
+        assert core.get_task(t_alive["id"])["status"] == "failed", "长时间无进展应触发超时"
+        return "GET/PUT remediate+board/health 暴露; 人工 POST 触发+幂等+404/409; timeout 触发; send_failed/连接类排除; 执行器报错触发; 补救完自动放行下游; 活跃保活防误杀"
     finally:
         try:
             httpd.shutdown()
@@ -585,6 +635,52 @@ def test_remediate_busy_backoff_and_cap():
         assert "remediate.failed" in _ev_kinds(core)
         assert not [x for x in _remediate_plans(core) if x["source_task_id"] == t2["id"]]
         return "繁忙 5s 退避 2 次后第 3 次成功；连续繁忙 61 次→退避耗尽转人工 manual_required"
+    finally:
+        core.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+# --------------------------------------------------------------------------- 8
+def test_remediate_nested_cascade_unblock():
+    """多级嵌套补救链（root -> rem1 -> rem2）收口后，rem2 验收自动递归放行 rem1 与 root 并解锁下游任务。"""
+    d, core, mock, state, srv = _setup_env()
+    try:
+        core.set_review_mode({"mode": "coordinator", "max_auto_retries": 2})
+        core.set_remediate_settings({"mode": "auto", "max_remediate_rounds": 3})
+        t_root = _ro_task(core, title="只读终审：嵌套根任务")
+        t_down = core.create_task({
+            "title": "依赖根任务的收尾任务", "assignee": "agent-3",
+            "acceptance": ["收尾通过"], "deps": [t_root["id"]],
+        })
+        assert t_down["status"] == "blocked", t_down["status"]
+        # 第 1 轮补救：t_root 失败触发 rem1
+        state["review"] = [{"decision": "reject", "reject_kind": "remediate_fix", "remediate_needed": True,
+                            "root_cause": "一轮缺陷", "notes": "触发 rem1"}]
+        cur_root = _drive_review(core, mock, t_root["id"])
+        p1_id = cur_root["attempts"][0]["review"]["remediate_plan_id"]
+        rem1_tasks = [t for t in core.list_tasks() if t.get("plan_id") == p1_id]
+        assert len(rem1_tasks) == 1, rem1_tasks
+        t_rem1 = rem1_tasks[0]
+        # 第 2 轮嵌套补救：t_rem1 失败触发 rem2
+        state["review"] = [{"decision": "reject", "reject_kind": "remediate_fix", "remediate_needed": True,
+                            "root_cause": "二轮缺陷", "notes": "触发 rem2"}]
+        cur_rem1 = _drive_review(core, mock, t_rem1["id"])
+        p2_id = cur_rem1["attempts"][0]["review"]["remediate_plan_id"]
+        rem2_tasks = [t for t in core.list_tasks() if t.get("plan_id") == p2_id]
+        assert len(rem2_tasks) == 1, rem2_tasks
+        t_rem2 = rem2_tasks[0]
+        # rem2 验收通过 → 应级联跳过 t_rem1 和 t_root，并解锁 t_down
+        state["review"] = [{"decision": "accept", "notes": "二轮补救通过"}]
+        cur_rem2 = _drive_review(core, mock, t_rem2["id"])
+        assert cur_rem2["status"] == "done", cur_rem2["status"]
+        rem1_after = core.get_task(t_rem1["id"])
+        root_after = core.get_task(t_root["id"])
+        down_after = core.get_task(t_down["id"])
+        assert rem1_after["status"] == "skipped" and str(rem1_after.get("reason") or "").startswith("resolved_by_remediate:"), rem1_after
+        assert root_after["status"] == "skipped" and str(root_after.get("reason") or "").startswith("resolved_by_remediate:"), root_after
+        assert down_after["status"] in ("queued", "running"), down_after
+        return "2级嵌套补救链(root->rem1->rem2)收口自动递归跳过rem1与root并解锁下游"
     finally:
         core.close()
         srv.shutdown()

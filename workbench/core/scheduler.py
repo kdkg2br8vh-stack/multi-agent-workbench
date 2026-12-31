@@ -328,6 +328,7 @@ class SchedulerMixin:
                 if state == "done":
                     self._apply_poll_locked(t, attempt_no, r)
                     self._last_poll.pop(key, None)
+                    self._last_progress.pop(key, None)
                 elif state == "error":
                     now = now_iso()
                     detail = r.get("detail") or r.get("error") or "unknown"
@@ -341,10 +342,30 @@ class SchedulerMixin:
                     self.emit("task.failed", task_id=tid, attempt_no=attempt_no, actor="system",
                               payload={"reason": "bridge_error"})
                     self._last_poll.pop(key, None)
+                    self._last_progress.pop(key, None)
                     # T-20261226-001：任务进入 failed（非取消/非纯桥断连）→ 自动补救入口（锁外执行）
                     failed_remediate = (tid, attempt_no, "bridge_error", detail)
                 else:
-                    if self._attempt_age_s(att) > self.dispatch_timeout_s:
+                    # 活跃保活：执行者正在生成或回复/细节持续变化时刷新活跃时间，仅超过硬上限或长时间无进展才判超时
+                    raw_len = len(str(r.get("raw_reply") or ""))
+                    det_str = str(r.get("detail") or "")[:120]
+                    is_active = bool(
+                        r.get("generating") or r.get("busy")
+                        or ("generating" in det_str.lower())
+                        or ("streaming" in det_str.lower())
+                    )
+                    sig = (raw_len, det_str)
+                    prev_sig, last_prog_mono = self._last_progress.get(key, (None, mono))
+                    if prev_sig is None or sig != prev_sig or is_active:
+                        self._last_progress[key] = (sig, mono)
+                        last_prog_mono = mono
+                    age_s = self._attempt_age_s(att)
+                    idle_s = mono - last_prog_mono
+                    idle_cap = float(getattr(self, "dispatch_idle_timeout_s", 900.0) or 900.0)
+                    timed_out = (age_s > self.dispatch_timeout_s) or (
+                        (not is_active) and (self.dispatch_timeout_s > idle_cap) and (idle_s > idle_cap)
+                    )
+                    if timed_out:
                         now = now_iso()
                         self.conn.execute("UPDATE attempts SET state='failed', updated_at=? WHERE task_id=? AND attempt_no=?",
                                           (now, tid, attempt_no))
@@ -352,10 +373,12 @@ class SchedulerMixin:
                                           (now, tid))
                         self.conn.commit()
                         self.emit("dispatch.failed", task_id=tid, attempt_no=attempt_no, actor="system",
-                                  payload={"dispatch_id": att.get("dispatch_id"), "reason": "timeout"})
+                                  payload={"dispatch_id": att.get("dispatch_id"), "reason": "timeout",
+                                           "age_s": round(age_s, 1), "idle_s": round(idle_s, 1)})
                         self.emit("task.failed", task_id=tid, attempt_no=attempt_no, actor="system",
                                   payload={"reason": "timeout"})
                         self._last_poll.pop(key, None)
+                        self._last_progress.pop(key, None)
                         failed_remediate = (tid, attempt_no, "timeout", "")
             if failed_remediate:
                 try:

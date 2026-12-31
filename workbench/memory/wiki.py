@@ -614,6 +614,67 @@ def build_dispatch_index_snippet(root_dir: str, max_chars: int = 600) -> dict | 
         }
 
 
+def build_commander_memory_snippet(
+    root_dir: str,
+    max_pinned_chars: int = 1800,
+    max_index_chars: int = 800,
+) -> dict | None:
+    """Build Commander-facing project memory context (pinned redline full text + lightweight catalog)."""
+    if not root_dir or not os.path.isdir(root_dir):
+        return None
+    mem_dir = Path(root_dir) / MEMORY_DIR_NAME
+    if not (mem_dir / "pages").is_dir():
+        return None
+    with _lock_for(root_dir):
+        snap = _get_cached_snapshot_unlocked(root_dir, mem_dir, gi_applied=False, write_disk=False)
+        pages = snap["pages"]
+        if not pages:
+            return None
+        idx_lines = []
+        idx_used = 0
+        idx_cap = max(160, int(max_index_chars or 800))
+        omitted = 0
+        for p in pages:
+            pin = "[置顶] " if p["pinned"] else ""
+            sm = (p["summary"] or "")[:90]
+            line = "- %s%s (%s)%s" % (pin, p["slug"], p["title"], (": " + sm) if sm else "")
+            if idx_used + len(line) + 1 > idx_cap - 24:
+                omitted += 1
+                continue
+            idx_lines.append(line)
+            idx_used += len(line) + 1
+        if omitted:
+            idx_lines.append("…（另有 %d 条见 index.md）" % omitted)
+
+        pinned_pages = []
+        pin_used = 0
+        pin_cap = max(200, int(max_pinned_chars or 1800))
+        for p in pages:
+            if not p.get("pinned"):
+                continue
+            body = str(p.get("content") or "").strip()
+            if not body:
+                continue
+            remain = pin_cap - pin_used
+            if remain <= 40:
+                break
+            if len(body) > remain:
+                body = body[: max(20, remain - 16)].rstrip() + "\n…（已截断，全文见词条文件）"
+            pinned_pages.append({
+                "slug": p["slug"],
+                "title": p["title"],
+                "content": body,
+            })
+            pin_used += len(body)
+
+        return {
+            "memory_dir": str(mem_dir).replace("\\", "/"),
+            "page_count": len(pages),
+            "index_text": "\n".join(idx_lines)[:idx_cap],
+            "pinned_pages": pinned_pages,
+        }
+
+
 def build_compile_prompt(root_dir: str) -> str:
     """Build a strict JSON prompt for the active Coordinator to deduplicate and refine Wiki pages."""
     with _lock_for(root_dir):

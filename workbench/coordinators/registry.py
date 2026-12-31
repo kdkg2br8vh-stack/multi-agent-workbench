@@ -217,6 +217,30 @@ def build_llm_user_prompt(req: dict) -> str:
     parts = []
     parts.append("目标：%s" % (req.get("goal") or ""))
     board = req.get("board") or {}
+    proj = board.get("project") if isinstance(board.get("project"), dict) else None
+    if proj:
+        parts.append("当前项目：%s (%s) · 根目录：%s" % (
+            proj.get("name") or proj.get("id") or "",
+            proj.get("id") or "",
+            proj.get("root_dir") or "",
+        ))
+    pm = board.get("project_memory") if isinstance(board.get("project_memory"), dict) else None
+    if pm:
+        mem_lines = [
+            "【当前项目共享记忆库（.wb-memory · 规划时必须遵守置顶红线；可将相关词条路径写入下游任务 brief）】",
+            "记忆目录：%s（共 %d 条词条）" % (pm.get("memory_dir") or "", int(pm.get("page_count") or 0)),
+        ]
+        pinned = pm.get("pinned_pages") if isinstance(pm.get("pinned_pages"), list) else []
+        for pp in pinned:
+            if not isinstance(pp, dict):
+                continue
+            body = str(pp.get("content") or "").strip()
+            if body:
+                mem_lines.append("【置顶红线：%s (%s)】\n%s" % (pp.get("title") or pp.get("slug") or "", pp.get("slug") or "", body))
+        idx_text = str(pm.get("index_text") or "").strip()
+        if idx_text:
+            mem_lines.append("词条目录（全文位于 <记忆目录>/pages/<slug>.md）：\n" + idx_text)
+        parts.append("\n".join(mem_lines))
     tasks = board.get("tasks") or []
     if tasks:
         lines = []

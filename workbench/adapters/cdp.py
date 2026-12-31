@@ -523,7 +523,12 @@ class NiziAdapter(AgentAdapter):
             }
         if st == "error":
             return {"state": "error", "detail": r.get("detail") or "nizi poll error"}
-        return {"state": "running", "detail": r.get("detail"), "raw_reply": r.get("raw_reply") or ""}
+        return {
+            "state": "running",
+            "detail": r.get("detail"),
+            "raw_reply": r.get("raw_reply") or "",
+            "generating": bool(r.get("generating") or r.get("busy")),
+        }
 
 
 class GenericCdpAdapter(AgentAdapter):
@@ -729,6 +734,11 @@ class GenericCdpAdapter(AgentAdapter):
             }
         if st == "error":
             return {"state": "error", "detail": r.get("detail") or "generic poll error"}
-        return {"state": "running", "detail": r.get("detail"), "raw_reply": r.get("raw_reply") or ""}
+        return {
+            "state": "running",
+            "detail": r.get("detail"),
+            "raw_reply": r.get("raw_reply") or "",
+            "generating": bool(r.get("generating") or r.get("busy")),
+        }
 
 WorkBuddyCdpAdapter = NiziAdapter

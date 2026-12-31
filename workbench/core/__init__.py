@@ -155,13 +155,17 @@ class Core(
         self.started_at = time.time()
         self.dispatch_timeout_s = float(
             dispatch_timeout_s if dispatch_timeout_s is not None
-            else os.environ.get("WOEK_WB_DISPATCH_TIMEOUT_S", 900)
+            else os.environ.get("WOEK_WB_DISPATCH_TIMEOUT_S", 3600)
+        )
+        self.dispatch_idle_timeout_s = float(
+            os.environ.get("WOEK_WB_DISPATCH_IDLE_TIMEOUT_S", 900)
         )
         self.poll_interval_s = float(
             poll_interval_s if poll_interval_s is not None
             else os.environ.get("WOEK_WB_POLL_INTERVAL_S", 2.0)
         )
         self._last_poll: dict = {}
+        self._last_progress: dict = {}
         self._coord_adapters: dict = {}
         self._coord_health_cache: dict = {}
         self._agent_health_cache: dict = {}

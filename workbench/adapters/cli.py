@@ -414,6 +414,18 @@ class GenericCliAdapter(AgentAdapter):
                             "stderr_tail": tail, "error": msg[:1200],
                         }
                     return
+                if not out.strip():
+                    tail = err.strip()[-800:]
+                    msg = "CLI exited 0 with empty stdout"
+                    if tail:
+                        msg += ": " + tail
+                    with self._calls_lock:
+                        self._calls[dispatch_id] = {
+                            "state": "error", "sent_at": now_iso(), "result": None,
+                            "returncode": code, "brief_file": brief_file,
+                            "stderr_tail": tail, "error": msg[:1200],
+                        }
+                    return
                 with self._calls_lock:
                     self._calls[dispatch_id] = {
                         "state": "done", "sent_at": now_iso(),

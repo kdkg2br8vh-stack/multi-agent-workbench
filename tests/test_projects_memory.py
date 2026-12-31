@@ -335,7 +335,21 @@ def test_project_memory_wiki():
         assert code == 200 and lint2["healthy"] is True, (code, lint2)
         code, log_res = req("GET", "/api/projects/proj_a/memory/log")
         assert code == 200 and any("compile" in x for x in log_res["entries"]), log_res
-        return "auto-.gitignore + CRUD/search/lint + post-acceptance zero-token capture + <=600-char dispatch index + cross-project isolation + coordinator compile ok"
+
+        # 8) 指挥官规划上下文自动注入当前项目置顶红线 + 词条目录（且跨项目严格隔离）
+        from workbench.coordinators.registry import build_llm_user_prompt
+        snap_a = core._board_snapshot(project_id="proj_a")
+        pm_a = snap_a.get("project_memory") or {}
+        assert pm_a.get("page_count", 0) >= 2 and "redlines" in (pm_a.get("index_text") or ""), snap_a
+        assert any(p.get("slug") == "redlines" and "钉版哈希必须固定" in (p.get("content") or "") for p in (pm_a.get("pinned_pages") or [])), pm_a
+        prompt_a = build_llm_user_prompt({"goal": "规划新报表", "board": snap_a})
+        assert "【当前项目共享记忆库" in prompt_a and "钉版哈希必须固定" in prompt_a and "compiled-overview" in prompt_a, prompt_a
+        snap_b = core._board_snapshot(project_id="proj_b")
+        pm_b = snap_b.get("project_memory") or {}
+        assert pm_b.get("pinned_pages") == [] and "redlines" not in (pm_b.get("index_text") or ""), snap_b
+        prompt_b = build_llm_user_prompt({"goal": "规划B任务", "board": snap_b})
+        assert "钉版哈希必须固定" not in prompt_b and "compiled-overview" not in prompt_b, prompt_b
+        return "auto-.gitignore + CRUD/search/lint + post-acceptance zero-token capture + <=600-char dispatch index + commander memory injection + cross-project isolation + coordinator compile ok"
     finally:
         try:
             srv.shutdown()
