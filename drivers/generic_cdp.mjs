@@ -386,7 +386,8 @@ async function main() {
         lastState = { userCount: st.userCount, agentCount: st.agentCount, busy: !!p0.busy, hashChanged };
         if (advanced && !p0.busy && st.full) {
           if (st.full === lastFull) stableCount++; else { stableCount = 1; lastFull = st.full; }
-          if (stableCount >= stable) {
+          const needStable = st.full.length < 140 ? Math.max(stable + 2, 5) : stable;
+          if (stableCount >= needStable) {
             emit({ ok: true, state: "done", raw_reply: st.full, cursor: cursorOf(st), matched_by: grew ? "cursor_growth" : "content_hash_change", finished_at: new Date().toISOString() });
             return;
           }

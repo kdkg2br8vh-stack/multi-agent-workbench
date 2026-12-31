@@ -233,8 +233,34 @@ _MIDSTREAM_TAIL_PREFIXES = (
     "正在调用",
     "正在读取",
     "正在运行",
+    "正在检查",
+    "正在排查",
+    "正在扫描",
+    "正在探测",
+    "正在执行",
+    "正在测试",
+    "正在核对",
+    "正在比对",
+    "正在验证",
+    "正在同步",
+    "正在推送",
+    "正在导出",
+    "正在编译",
+    "正在重启",
+    "正在重载",
+    "正在等待",
     "等待模型响应",
+    "等待后台",
+    "后台任务",
 )
+_MIDSTREAM_SHORT_PROGRESS_RE = re.compile(
+    r"(?:完成后(?:立即)?(?:回报|通知|输出|给出|告知)"
+    r"|马上(?:回报|给你|出结果|确认|通知)"
+    r"|正在[^。！？\n]{0,42}(?:检查|排查|扫描|探测|查询|读取|比对|核对|分析|定位|采集|收集|整理|启动|重启|等待|生成|重生成|升级|备份|修复|修改|更新|写入|提交|推送|同步|执行|运行|测试|拉取|编译|验证|复跑|刷新|重载|导出|构建|处理|安装|下载|校验)"
+    r"|正在后台|等待.{0,20}(?:完成|通知|结束|返回|结果|确认|导出|探活)|后台任务.{0,16}(?:运行|执行))"
+)
+_MIDSTREAM_DONE_EXEMPT_RE = re.compile(r"---END-RECEIPT---|验收回执完成|OVERALL_PASS|```(?:json)?[\s\S]*```")
+_MIDSTREAM_GRACE_S = 90.0
 
 
 def _is_transient_network_banner(raw: str) -> bool:
@@ -245,16 +271,21 @@ def _is_transient_network_banner(raw: str) -> bool:
 
 
 def _incomplete_reply_reason(raw: str) -> str | None:
-    """Return a wait reason if WorkBuddy/CDP captured a transient disconnect or mid-stream thinking state."""
+    """Return a wait reason if WorkBuddy/CDP captured a transient disconnect or mid-stream thinking/progress state."""
     if _is_transient_network_banner(raw):
         return "transient_network_banner_waiting"
     s = (raw or "").strip()
     if not s:
         return None
+    if _MIDSTREAM_DONE_EXEMPT_RE.search(s):
+        return None
     # Check standalone status lines near the tail (last 200 chars) to avoid false positives in prose
     tail_lines = [ln.strip() for ln in s[-200:].splitlines() if ln.strip()]
     if any(ln in _MIDSTREAM_TAIL_LINES or any(ln.startswith(px) for px in _MIDSTREAM_TAIL_PREFIXES) for ln in tail_lines):
         return "midstream_thinking_waiting"
+    last_ln = tail_lines[-1] if tail_lines else ""
+    if (len(s) < 280 and _MIDSTREAM_SHORT_PROGRESS_RE.search(s)) or (len(last_ln) < 160 and _MIDSTREAM_SHORT_PROGRESS_RE.search(last_ln)):
+        return "midstream_progress_waiting"
     return None
 
 
@@ -301,6 +332,7 @@ class NiziAdapter(AgentAdapter):
         ).strip()
         self._node = None
         self._proxy = None
+        self._midstream_hold: dict[str, tuple[str, float]] = {}
 
     def _get_node(self):
         if self._node is None:
@@ -512,7 +544,14 @@ class NiziAdapter(AgentAdapter):
             raw = r.get("raw_reply") or ""
             wait_reason = _incomplete_reply_reason(raw)
             if wait_reason:
-                return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+                now_m = time.monotonic()
+                prev_txt, since_m = self._midstream_hold.get(dispatch_id, ("", now_m))
+                if prev_txt != raw:
+                    self._midstream_hold[dispatch_id] = (raw, now_m)
+                    return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+                if (now_m - since_m) < _MIDSTREAM_GRACE_S:
+                    return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+            self._midstream_hold.pop(dispatch_id, None)
             p = parse_receipt(raw)
             return {
                 "state": "done", "summary": p["summary"], "raw_reply": raw,
@@ -568,6 +607,7 @@ class GenericCdpAdapter(AgentAdapter):
         self.send_timeout_s = send_timeout_s
         self.offload_threshold = int(offload_threshold)
         self.text_style = text_style
+        self._midstream_hold: dict[str, tuple[str, float]] = {}
 
     # ---- helpers ----
     def _get_node(self):
@@ -723,7 +763,14 @@ class GenericCdpAdapter(AgentAdapter):
             raw = r.get("raw_reply") or ""
             wait_reason = _incomplete_reply_reason(raw)
             if wait_reason:
-                return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+                now_m = time.monotonic()
+                prev_txt, since_m = self._midstream_hold.get(dispatch_id, ("", now_m))
+                if prev_txt != raw:
+                    self._midstream_hold[dispatch_id] = (raw, now_m)
+                    return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+                if (now_m - since_m) < _MIDSTREAM_GRACE_S:
+                    return {"state": "running", "detail": wait_reason, "raw_reply": raw}
+            self._midstream_hold.pop(dispatch_id, None)
             p = parse_receipt(raw)
             return {
                 "state": "done", "summary": p["summary"], "raw_reply": raw,

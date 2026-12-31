@@ -129,9 +129,11 @@ const STATE_JS = `(() => {
   const sendEl = (box && box.querySelector('[data-testid="chat-composer-send-wrapper"] button'))
               || (box && box.querySelector('[data-testid="send-button"]'))
               || document.querySelector('[data-testid="send-button"]');
-  const stopEl = (box && box.querySelector('[data-testid="chat-composer-stop"]'))
+  const stopEl = (box && box.querySelector('[data-testid="input-cancel-button"]'))
+              || document.querySelector('[data-testid="input-cancel-button"]')
+              || (box && box.querySelector('[data-testid="chat-composer-stop"]'))
               || (box && box.querySelector('[data-testid="chat-composer-stop-and-send"]'))
-              || [...document.querySelectorAll('button,[role="button"]')].find((b) => vis(b) && /^(Stop|Stopping…|停止|停止生成)$/i.test((b.getAttribute("aria-label") || "").trim()));
+              || [...document.querySelectorAll('button,[role="button"]')].find((b) => vis(b) && /^(Stop|Stopping…|Cancel(\s*\([^)]*\))?|停止|停止生成|取消)$/i.test((b.getAttribute("aria-label") || "").trim()));
   const pendingEl = (box && box.querySelector('[data-testid="send-button-loading"], [data-testid="send-button-pending"]')) || null;
   const info = (el) => {
     if (!el) return null;
@@ -144,18 +146,22 @@ const STATE_JS = `(() => {
   const stopBtn = info(stopEl);
   const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
   const agentEls = [...document.querySelectorAll('[data-testid="agent-response"]')];
-  const lastAgentEl = agentEls[agentEls.length - 1] || null;
-  const lastAgentWorking = !!(lastAgentEl && (
-    lastAgentEl.querySelector('[data-testid="status-loading-spinner"]')
-    || /^\\s*Agent\\s+working\\b/i.test(lastAgentEl.innerText || "")
+  const lastUserEl = userEls[userEls.length - 1] || null;
+  const turnAgentEls = (lastUserEl && agentEls.length)
+    ? agentEls.filter((el) => !!(lastUserEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+    : [];
+  const activeAgentEls = turnAgentEls.length ? turnAgentEls : (agentEls.length ? [agentEls[agentEls.length - 1]] : []);
+  const lastAgentEl = activeAgentEls[activeAgentEls.length - 1] || null;
+  const lastAgentWorking = activeAgentEls.some((el) => !!(
+    el.querySelector('[data-testid="status-loading-spinner"], [aria-busy="true"], [data-status="running"], .animate-spin')
+    || /^\\s*Agent\\s+working\\b/i.test(el.innerText || "")
   ));
   const busy = !!(stopEl && vis(stopEl)) || !!pendingEl || lastAgentWorking;
   let lastText = "";
-  if (lastAgentEl) {
-    const pts = [...lastAgentEl.querySelectorAll('[data-testid="planner-response-text"]')];
-    lastText = (pts.length ? pts.map((p) => p.innerText || "").join("\\n\\n") : (lastAgentEl.innerText || "")).trim();
+  if (activeAgentEls.length) {
+    const pts = activeAgentEls.flatMap((el) => [...el.querySelectorAll('[data-testid="planner-response-text"]')]);
+    lastText = (pts.length ? pts.map((p) => p.innerText || "").join("\\n\\n") : (lastAgentEl ? (lastAgentEl.innerText || "") : "")).trim();
   }
-  const lastUserEl = userEls[userEls.length - 1] || null;
   const lastUserText = lastUserEl ? (((lastUserEl.querySelector('[data-testid="user-message-content"]') || lastUserEl).innerText) || "").trim() : "";
   const convEl = document.querySelector('[aria-label^="Conversation:"]');
   return {
@@ -163,29 +169,43 @@ const STATE_JS = `(() => {
     conversation: convEl ? (convEl.getAttribute("aria-label") || "") : "",
     hasComposer: !!box, input, sendBtn, stopBtn, pending: !!pendingEl, busy,
     counts: { user: userEls.length, agent: agentEls.length },
-    lastAgent: { len: lastText.length, head: lastText.slice(0, 120), tail: lastText.slice(-80), hash: 0 },
+    lastAgent: { len: lastText.length, head: lastText.slice(0, 200), tail: lastText.slice(-200), hash: 0 },
     lastUser: lastUserText.slice(0, 100),
     lastUserSig: lastUserText.length + "|" + lastUserText.slice(0, 80) + "|" + lastUserText.slice(-80)
   };
 })()`;
 
 const READ_LAST_JS = `(() => {
+  const vis = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
   const agentEls = [...document.querySelectorAll('[data-testid="agent-response"]')];
-  const lastAgentEl = agentEls[agentEls.length - 1] || null;
-  if (!lastAgentEl) return { agentCount: agentEls.length, hasFinalText: false, reply: "" };
-  const pts = [...lastAgentEl.querySelectorAll('[data-testid="planner-response-text"]')];
-  const hasTurnCards = !!lastAgentEl.querySelector('[data-testid="turn-cards-container"]');
+  const lastUserEl = userEls[userEls.length - 1] || null;
+  const turnAgentEls = (lastUserEl && agentEls.length)
+    ? agentEls.filter((el) => !!(lastUserEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+    : [];
+  const activeAgentEls = turnAgentEls.length ? turnAgentEls : (agentEls.length ? [agentEls[agentEls.length - 1]] : []);
+  const lastAgentEl = activeAgentEls[activeAgentEls.length - 1] || null;
+  if (!lastAgentEl) return { agentCount: agentEls.length, userCount: userEls.length, hasFinalText: false, reply: "", lastPart: "" };
+  const pts = activeAgentEls.flatMap((el) => [...el.querySelectorAll('[data-testid="planner-response-text"]')]);
+  const hasTurnCards = activeAgentEls.some((el) => !!el.querySelector('[data-testid="turn-cards-container"]'));
   const rawText = (lastAgentEl.innerText || "").trim();
-  const isAgentWorking = /^\\s*Agent\\s+working\\b/i.test(rawText);
+  const isAgentWorking = activeAgentEls.some((el) => /^\\s*Agent\\s+working\\b/i.test((el.innerText || "").trim()));
   const stillRunningText = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)(\\s|\\n|$)/i.test(rawText);
+  const cancelBtn = document.querySelector('[data-testid="input-cancel-button"]');
+  const sysRowsAfterUser = lastUserEl
+    ? [...document.querySelectorAll('[data-testid="system-message-row"], [data-testid="cascade-system-message-toolbar"]')]
+        .filter((el) => !!(lastUserEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+    : [];
   const hasActiveBgSpinner = !!(
-    lastAgentEl.querySelector('[data-testid="status-loading-spinner"], [aria-busy="true"], [data-status="running"], .animate-spin')
+    (cancelBtn && vis(cancelBtn))
+    || activeAgentEls.some((el) => !!el.querySelector('[data-testid="status-loading-spinner"], [aria-busy="true"], [data-status="running"], .animate-spin'))
+    || sysRowsAfterUser.some((el) => !!el.querySelector('[data-testid="status-loading-spinner"], [aria-busy="true"], [data-status="running"], .animate-spin'))
     || document.querySelector('[data-testid="background-task-running"], [data-testid="running-tasks-indicator"]')
   );
   // 检查本轮 step-plan 是否仍有未完成步骤（例如后台任务运行中暂停在 1/4 steps 或存在 In progress / Not started）
   let incompleteSteps = false;
   let stepSummary = "";
-  const stepItems = [...lastAgentEl.querySelectorAll('[data-testid="step-plan-item"]')];
+  const stepItems = activeAgentEls.flatMap((el) => [...el.querySelectorAll('[data-testid="step-plan-item"]')]);
   if (stepItems.length > 0) {
     for (const si of stepItems) {
       const stTxt = (si.innerText || "").trim();
@@ -196,7 +216,7 @@ const READ_LAST_JS = `(() => {
       }
     }
   }
-  const stepChips = [...lastAgentEl.querySelectorAll('[data-testid="step-plan-chip"]')];
+  const stepChips = activeAgentEls.flatMap((el) => [...el.querySelectorAll('[data-testid="step-plan-chip"]')]);
   for (const sc of stepChips) {
     const scTxt = (sc.innerText || sc.getAttribute("aria-label") || "").trim();
     const m = /(\\d+)\\s*\\/\\s*(\\d+)\\s*steps?/i.exec(scTxt);
@@ -209,7 +229,8 @@ const READ_LAST_JS = `(() => {
       }
     }
   }
-  const ptsText = pts.length > 0 ? pts.map((p) => p.innerText || "").join("\\n\\n").trim() : "";
+  const ptTexts = pts.map((p) => (p.innerText || "").trim()).filter(Boolean);
+  const ptsText = ptTexts.join("\\n\\n").trim();
   let cleanBody = "";
   if (!ptsText && hasTurnCards && !stillRunningText && !isAgentWorking) {
     const clone = lastAgentEl.cloneNode(true);
@@ -221,8 +242,8 @@ const READ_LAST_JS = `(() => {
       .trim();
   }
   const reply = (ptsText || cleanBody).trim();
+  const lastPart = ptTexts.length ? ptTexts[ptTexts.length - 1] : (reply.split(/\\n+/).filter((x) => x.trim()).slice(-1)[0] || "");
   const hasFinalText = (pts.length > 0 || hasTurnCards) && !isAgentWorking && !stillRunningText && !hasActiveBgSpinner && reply.length > 0;
-  const userEls = [...document.querySelectorAll('[data-testid="user-message"]')];
   return {
     agentCount: agentEls.length,
     userCount: userEls.length,
@@ -232,6 +253,7 @@ const READ_LAST_JS = `(() => {
     incompleteSteps,
     stepSummary,
     reply,
+    lastPart,
     rawHead: rawText.slice(0, 60)
   };
 })()`;
@@ -381,6 +403,26 @@ async function doSend(c, text) {
            busy_after: !!st2.busy, at: new Date().toISOString() };
 }
 
+const INTERIM_PROGRESS_RE = /(完成后(立即)?(回报|通知|输出|给出|告知)|马上(回报|给你|出结果|确认|通知)|完成后.{0,24}(回报|通知|重载|验证|复核|给出|输出|同步|汇总|告知|确认)|正在[^。！？\n]{0,48}(检查|排查|扫描|探测|查询|读取|比对|核对|分析|定位|采集|收集|整理|启动|重启|等待|生成|重生成|升级|备份|修复|修改|更新|写入|提交|推送|同步|执行|运行|测试|拉取|编译|验证|复跑|刷新|重载|导出|构建|处理|安装|下载|校验|切换|打开|汇总|统计|尝试)|正在后台|等待.{0,24}(完成|通知|结束|返回|结果|确认|导出|探活|唤醒)|后台任务.{0,18}(运行|执行)|请稍等|稍候|^(I'm |I am )?(checking|scanning|inspecting|running|waiting|syncing|pushing|building|verifying|exporting|testing|loading|fetching|reloading)\b)/i;
+
+function isInterimProgressText(reply, lastPart) {
+  const full = String(reply || "").trim();
+  const tail = String(lastPart || "").trim() || (full.split(/\n+/).filter((x) => x.trim()).slice(-1)[0] || "");
+  if (!full || !tail) return false;
+  // 明显已完结的结构化回复（JSON 草案 / 验收回执 / 含代码块或清晰多条总结且末段非进行态）一律放行
+  if (/---END-RECEIPT---|验收回执完成|OVERALL_PASS/.test(full)) return false;
+  if (/^\s*\{[\s\S]*\}\s*$/.test(full) || /```(?:json)?[\s\S]*```/.test(full)) return false;
+  // 只要末段（最近一个 planner-response-text）是短进度提示（< 320 字），即使前面拼接了多条历史过渡句总长超过 240，也判定为过渡态
+  if (tail.length < 320 && INTERIM_PROGRESS_RE.test(tail)) {
+    // 若末段本身就是完结总结句（如“已完成，全部通过”且不含“正在/等待/完成后”），不误拦
+    return true;
+  }
+  if (full.length < 320 && INTERIM_PROGRESS_RE.test(full)) {
+    return true;
+  }
+  return false;
+}
+
 async function pollOnce(c, cursor) {
   const cur = parseCursor(cursor);
   const st = await stateOf(c);
@@ -393,11 +435,12 @@ async function pollOnce(c, cursor) {
     return { ok: true, status: "running", detail: "waiting new reply", counts: { user: userCount, agent: agentCount }, busy: st.busy };
   }
   const reply = (rd && rd.reply) || "";
+  const lastPart = (rd && rd.lastPart) || "";
   const hasFinalText = !!(rd && rd.hasFinalText);
   const incompleteSteps = !!(rd && rd.incompleteSteps);
   const isTransient = /^(正在执行|思考中|处理中|运行中|Working|Thinking|Running|Loading)[.。…]*$/i.test(reply);
-  // 若指挥官先输出了一句“正在后台执行/刷新/推送/复跑…完成后回报”的短过渡提示，说明后续还有真正最终回复，继续等待不提前截断
-  const isInterimProgress = reply.length < 240 && /(完成后(立即)?回报|马上回报|完成后.*(回报|通知|重载|验证|复核)|正在[^。！？\n]{0,36}(推送|同步|执行|运行|测试|拉取|编译|验证|复跑|核验|刷新|重载|导出|构建|处理|安装|下载)|正在后台|等待.*(完成|通知|结束)|后台任务.*(运行|执行)中)/.test(reply);
+  // 若指挥官先输出了一句“正在检查/后台执行/推送/复跑…完成后回报”的短过渡提示，说明后续还有真正最终回复，继续等待不提前截断
+  const isInterimProgress = isInterimProgressText(reply, lastPart);
   if (st.busy || !hasFinalText || !reply || isTransient) {
     return {
       ok: true,
@@ -417,7 +460,7 @@ async function pollOnce(c, cursor) {
       counts: { user: userCount, agent: agentCount },
       busy: false,
       cursor_after: st.cursor,
-      reply_head: reply.slice(0, 80)
+      reply_head: (lastPart || reply).slice(0, 80)
     };
   }
   return { ok: true, status: "done", reply, counts: { user: userCount, agent: agentCount }, busy: false,
@@ -465,7 +508,7 @@ async function main() {
     }
     if (cmd === "poll") {
       const deadline = Date.now() + Math.max(0, args.wait || 0);
-      const interimGraceMs = Math.min(180000, Math.max(45000, Math.floor((args.wait || 0) * 0.6)));
+      const interimGraceMs = Math.min(240000, Math.max(90000, Math.floor((args.wait || 0) * 0.75)));
       let r;
       let stableText = null;
       let stableHits = 0;
