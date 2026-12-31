@@ -239,12 +239,18 @@ class StorageMixin:
             try:
                 cfg = json.loads(self.coordinators_path.read_text(encoding="utf-8"))
             except Exception:
+                cfg = None
+            if not isinstance(cfg, dict):
                 cfg = DEFAULT_COORDINATORS
                 self._write_coordinators_json(cfg)
-            items = cfg.get("coordinators") or []
+            items = cfg.get("coordinators")
+            if not isinstance(items, list):
+                items = []
             ids = set()
             now = now_iso()
             for c in items:
+                if not isinstance(c, dict):
+                    continue
                 cid = str(c.get("id") or "").strip()
                 if not cid:
                     continue

@@ -127,7 +127,10 @@ class MemoryBridgeMixin:
 
     def get_project_memory_page(self, project_id: str, slug: str) -> dict:
         pid, rd = self._project_root_dir(project_id)
-        page = wb_memory.get_page(rd, slug)
+        try:
+            page = wb_memory.get_page(rd, slug)
+        except ValueError as e:
+            raise WorkbenchError(str(e), 400)
         if not page:
             raise WorkbenchError("memory page not found: %s" % slug, 404)
         return {"ok": True, "project_id": pid, "page": page}
@@ -150,6 +153,8 @@ class MemoryBridgeMixin:
             res = wb_memory.delete_page(rd, slug)
         except ValueError as e:
             raise WorkbenchError(str(e), 400)
+        if res.get("pinned") and not res.get("deleted"):
+            raise WorkbenchError("memory page is pinned and cannot be deleted: %s" % slug, 403)
         if not res.get("deleted"):
             raise WorkbenchError("memory page not found: %s" % slug, 404)
         res["project_id"] = pid

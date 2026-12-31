@@ -190,8 +190,12 @@ class StdioMcpTransport(_McpTransport):
                 self._pending.pop(rid, None)
             raise McpError("stdio timeout after %.1fs: %s" % (tmo, method))
         msg = slot["msg"] or {}
+        if not isinstance(msg, dict):
+            raise McpError("invalid JSON-RPC response: expected object, got %s" % type(msg).__name__)
         if msg.get("error"):
             raise McpError("JSON-RPC error: %s" % json.dumps(msg["error"], ensure_ascii=False)[:300])
+        if "result" not in msg and "error" not in msg:
+            raise McpError("invalid JSON-RPC response: missing result/error (id=%s)" % rid)
         result = msg.get("result")
         return result if isinstance(result, dict) else {}
 
@@ -295,11 +299,21 @@ class HttpMcpTransport(_McpTransport):
             payload["params"] = params
         tmo = float(timeout) if timeout else self.timeout_s
         ctype, body = self._post(payload, tmo)
-        msg = self._parse_response(ctype, body, rid)
+        msg = self._validate_envelope(self._parse_response(ctype, body, rid), rid)
         if msg.get("error"):
             raise McpError("JSON-RPC error: %s" % json.dumps(msg["error"], ensure_ascii=False)[:300])
         result = msg.get("result")
         return result if isinstance(result, dict) else {}
+
+    @staticmethod
+    def _validate_envelope(msg, rid=None) -> dict:
+        """JSON-RPC 响应信封校验：必须为 dict 且至少含 result 或 error 键。"""
+        if not isinstance(msg, dict):
+            raise McpError("invalid JSON-RPC response: expected object, got %s" % type(msg).__name__)
+        if "result" not in msg and "error" not in msg:
+            got_id = msg.get("id") if msg.get("id") is not None else rid
+            raise McpError("invalid JSON-RPC response: missing result/error (id=%s)" % got_id)
+        return msg
 
     def _parse_response(self, ctype: str, body: str, rid: int) -> dict:
         if "text/event-stream" in ctype.lower():
@@ -316,12 +330,12 @@ class HttpMcpTransport(_McpTransport):
                 except Exception:
                     continue
                 if isinstance(msg, dict) and (msg.get("id") == rid or msg.get("result") is not None or msg.get("error") is not None):
-                    return msg
+                    return self._validate_envelope(msg, rid)
             raise McpError("SSE response missing matching id=%s" % rid)
         # 默认按 JSON 解析（兼容 BOM / 前后空白）
         txt = body.strip().lstrip("\ufeff")
         if not txt:
-            return {}
+            raise McpError("invalid JSON-RPC response: empty body (id=%s)" % rid)
         try:
             msg = json.loads(txt)
         except Exception:
@@ -329,9 +343,9 @@ class HttpMcpTransport(_McpTransport):
         if isinstance(msg, list):  # 批量响应
             for m in msg:
                 if isinstance(m, dict) and m.get("id") == rid:
-                    return m
-            return {}
-        return msg if isinstance(msg, dict) else {}
+                    return self._validate_envelope(m, rid)
+            raise McpError("JSON-RPC batch response missing id=%s" % rid)
+        return self._validate_envelope(msg, rid)
 
     def notify(self, method: str, params: dict | None = None) -> None:
         payload = {"jsonrpc": "2.0", "method": method}

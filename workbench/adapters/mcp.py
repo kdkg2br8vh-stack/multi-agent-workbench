@@ -9,6 +9,7 @@ import threading
 import time
 
 from workbench.adapters.base import AgentAdapter, build_dispatch_text, now_iso, parse_receipt
+from workbench.adapters.cdp import build_natural_dispatch_text
 from workbench.adapters.mcp_client import McpError
 
 class GenericMcpAdapter(AgentAdapter):

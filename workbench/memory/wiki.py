@@ -141,6 +141,14 @@ def normalize_slug(raw: str) -> str:
     return s[:64]
 
 
+def _validate_raw_slug(raw) -> str:
+    """入口校验原始 slug：拒绝路径穿越/分隔字符，严禁被 normalize_slug 静默规整后命中真实页面。"""
+    s = str(raw or "")
+    if ".." in s or "/" in s or "\\" in s or "\x00" in s:
+        raise ValueError("invalid slug: path traversal or separator characters are not allowed")
+    return s
+
+
 def ensure_gitignore(root_dir: str) -> bool:
     """If <root_dir>/.git exists, idempotently ensure .wb-memory/ is ignored in .gitignore."""
     root = Path(root_dir)
@@ -341,7 +349,7 @@ def get_index(root_dir: str) -> dict:
 
 
 def get_page(root_dir: str, slug: str) -> dict | None:
-    s = normalize_slug(slug)
+    s = normalize_slug(_validate_raw_slug(slug))
     if not s:
         return None
     with _lock_for(root_dir):
@@ -359,7 +367,8 @@ def get_page(root_dir: str, slug: str) -> dict | None:
 def upsert_page(root_dir: str, body: dict, action_note: str = "") -> dict:
     if not isinstance(body, dict):
         raise ValueError("page body must be an object")
-    slug = normalize_slug(body.get("slug") or body.get("title") or "")
+    raw_slug = _validate_raw_slug(body.get("slug") or body.get("title") or "")
+    slug = normalize_slug(raw_slug)
     if not slug or not SLUG_RE.match(slug):
         raise ValueError("invalid slug (must match ^[a-z0-9][a-z0-9_-]{0,63}$)")
     title = str(body.get("title") or slug).strip() or slug
@@ -413,7 +422,7 @@ def upsert_page(root_dir: str, body: dict, action_note: str = "") -> dict:
 
 
 def delete_page(root_dir: str, slug: str) -> dict:
-    s = normalize_slug(slug)
+    s = normalize_slug(_validate_raw_slug(slug))
     if not s:
         raise ValueError("invalid slug")
     with _lock_for(root_dir):
@@ -421,6 +430,10 @@ def delete_page(root_dir: str, slug: str) -> dict:
         pfile = mem_dir / "pages" / (s + ".md")
         if not pfile.exists():
             return {"ok": False, "deleted": False, "slug": s}
+        old_meta, _ = _parse_frontmatter(pfile.read_text(encoding="utf-8", errors="replace"))
+        if old_meta.get("pinned") is True:
+            return {"ok": False, "deleted": False, "slug": s, "pinned": True,
+                    "error": "pinned page cannot be deleted: %s" % s}
         pfile.unlink()
         _append_log_unlocked(mem_dir, "delete", s, "deleted page")
         _rebuild_index_and_cache_unlocked(mem_dir)
